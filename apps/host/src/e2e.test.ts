@@ -747,6 +747,78 @@ describe("collaboration (#141)", () => {
     expect(client.events.some((e) => e.event.type === "comment.delivered")).toBe(true)
     await done()
   })
+
+  // ── #143 review: plan + diff, inline comment, request changes, approve ────
+  test("review: an inline diff comment with request-changes reaches the agent, which quotes it", async () => {
+    const { a, clients, done } = await collabRig("review-flow", 1)
+    const client = clients[0] as TestClient
+    const requests = () =>
+      client.events.flatMap((e) => (e.event.type === "permission.requested" ? [e.event] : []))
+
+    client.command({
+      type: "checkpoints.set",
+      sessionId: S,
+      checkpoints: { plan: true, fileWrite: false, command: false },
+    })
+    await client.waitForEvent((t) => t.includes("checkpoints.updated"))
+    client.command({ type: "prompt.send", sessionId: S, text: "clean up the auth module" })
+    await client.waitForEvent((t) => t.includes("permission.requested"))
+    const plan = requests()[0]
+    expect(plan?.action?.kind).toBe("plan")
+
+    // The review surface loads the session's diff; the host stamps revisions.
+    client.command({ type: "diff.request", sessionId: S })
+    await client.waitForEvent((t) => t.includes("diff.snapshot"))
+    const diff = client.events.find((e) => e.event.type === "diff.snapshot")?.event
+    const file =
+      diff?.type === "diff.snapshot" ? diff.files.find((f) => f.path === "src/auth.ts") : undefined
+    expect(file?.revision).toMatch(/^[0-9a-f]{16}$/)
+
+    client.command({
+      type: "review.submit",
+      sessionId: S,
+      viewerId: "laptop",
+      verdict: "request_changes",
+      permissionId: plan?.permissionId ?? "",
+      comments: [
+        {
+          anchor: {
+            kind: "diff_line",
+            path: "src/auth.ts",
+            line: 3,
+            side: "new",
+            revision: file?.revision ?? "",
+          },
+          text: "keep returning false until the real check lands",
+        },
+      ],
+    })
+    await client.waitForEvent((t) => t.includes("review.submitted"))
+    // One step: the plan was denied and the comment queued for the agent.
+    expect(client.events.find((e) => e.event.type === "permission.resolved")?.event).toMatchObject({
+      response: "deny",
+      reason: "user",
+    })
+    // The follow-up turn re-plans (checkpoint still on): approve it from the review.
+    await client.waitForEvent(() => requests().length >= 2)
+    expect(a.prompts).toHaveLength(2)
+    expect(a.prompts[1]?.text).toContain("on src/auth.ts:3 (new side)")
+    expect(a.prompts[1]?.text).toContain("> → +  return true")
+    client.command({
+      type: "review.submit",
+      sessionId: S,
+      viewerId: "laptop",
+      verdict: "approve",
+      permissionId: requests()[1]?.permissionId ?? "",
+      comments: [],
+    })
+    await client.waitForEvent((t) => t.filter((x) => x === "agent.completed").length >= 2, 8000)
+    const reply = client.events.filter((e) => e.event.type === "assistant.message").at(-1)?.event
+    expect(reply?.type === "assistant.message" && reply.text).toBe(
+      'Addressing your review comment on src/auth.ts:3: "keep returning false until the real check lands" — updating it now.',
+    )
+    await done()
+  })
 })
 
 describe("collaboration over an identified transport (#141)", () => {
@@ -800,5 +872,169 @@ describe("collaboration over an identified transport (#141)", () => {
 
     conn.stop()
     await a.stop()
+  })
+})
+
+// ── #137 parallel sessions over the real relay ───────────────────────────────
+
+/** Start a host (own store + mock harness) on the shared relay under `token`. */
+async function startHost(token: string, opts: { maxSessions?: number } = {}) {
+  const a = new MockAgentAdapter({ seedSession: false, stepMs: 10 })
+  const s = new HostStore(":memory:")
+  s.approveProject({ id: "proj_demo", label: "demo", absPath: "/tmp/demo" })
+  const m = new HostSessionManager(s, { maxSessions: opts.maxSessions })
+  m.register(a)
+  const conn = new RelayConnection({
+    relayUrl: `ws://127.0.0.1:${port}`,
+    manager: m,
+    store: s,
+    deviceId: `host-${token}`,
+    pairingToken: token,
+    snapshotDebounceMs: 10,
+    hostInfo: () => ({
+      deviceId: `host-${token}`,
+      name: token,
+      online: true,
+      adapter: "mock",
+      activeSessions: m.activeCount,
+      maxSessions: m.maxSessions,
+    }),
+  })
+  conn.start()
+  await new Promise((r) => setTimeout(r, 150))
+  return {
+    manager: m,
+    stop: async () => {
+      conn.stop()
+      await m.shutdown()
+      s.close()
+    },
+  }
+}
+
+async function pairedClient(token: string): Promise<TestClient> {
+  const c = new TestClient(`ws://127.0.0.1:${port}/client`)
+  await c.open()
+  c.pair(token)
+  await new Promise((r) => setTimeout(r, 80))
+  return c
+}
+
+/** Create a session from the client and return its id (from the snapshot diff). */
+async function createFromClient(c: TestClient, known: Set<string>): Promise<string> {
+  c.command({ type: "session.create", projectId: "proj_demo", harnessType: "mock" })
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline) {
+    for (const m of c.messages) {
+      if (m.kind !== "sessions.snapshot") continue
+      const fresh = m.sessions.find((s) => !known.has(s.id))
+      if (fresh) {
+        known.add(fresh.id)
+        return fresh.id
+      }
+    }
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  throw new Error("session was not created")
+}
+
+const doneIn = (c: TestClient, id: string) =>
+  c.events.some((e) => e.sessionId === id && e.event.type === "agent.completed")
+
+describe("parallel sessions (#137)", () => {
+  test("3 sessions stream concurrently; sequences are per session; limit + close", async () => {
+    const host = await startHost("par-token", { maxSessions: 3 })
+    const client = await pairedClient("par-token")
+    const known = new Set<string>()
+    const ids = [
+      await createFromClient(client, known),
+      await createFromClient(client, known),
+      await createFromClient(client, known),
+    ]
+    for (const id of ids) client.command({ type: "prompt.send", sessionId: id, text: `job ${id}` })
+    await client.waitForEvent(() => ids.every((id) => doneIn(client, id)), 8000)
+
+    for (const id of ids) {
+      // Each session's sequence numbers are its own: 1, 2, 3, … with no gaps,
+      // even though the three streams were interleaved on one connection.
+      const seqs = client.events.filter((e) => e.sessionId === id).map((e) => e.sequence)
+      expect(seqs).toEqual(seqs.map((_, i) => i + 1))
+    }
+
+    // A 4th session is refused with a readable reason.
+    client.command({ type: "session.create", projectId: "proj_demo", harnessType: "mock" })
+    await client.waitForEvent(() => client.messages.some((m) => m.kind === "command.rejected"))
+    const rejected = client.messages.find((m) => m.kind === "command.rejected")
+    expect(rejected?.kind === "command.rejected" && rejected.reason).toBe("limit")
+
+    // Closing one: the list updates live, the others still run.
+    const [gone, ...kept] = ids as [string, string, string]
+    client.command({ type: "session.close", sessionId: gone })
+    await new Promise((r) => setTimeout(r, 100))
+    const lastSnap = client.messages.filter((m) => m.kind === "sessions.snapshot").at(-1)
+    expect(
+      lastSnap?.kind === "sessions.snapshot" && lastSnap.sessions.map((s) => s.id).sort(),
+    ).toEqual([...kept].sort())
+    // The relay re-broadcasts host.state as hosts.list: live load is visible.
+    const hostsMsg = client.messages.filter((m) => m.kind === "hosts.list").at(-1)
+    const info = hostsMsg?.kind === "hosts.list" ? hostsMsg.hosts[0] : undefined
+    expect(info?.activeSessions).toBe(2)
+    expect(info?.maxSessions).toBe(3)
+
+    const before = client.events.length
+    client.command({ type: "prompt.send", sessionId: kept[0], text: "again" })
+    await client.waitForEvent(
+      () =>
+        client.events
+          .slice(before)
+          .some((e) => e.sessionId === kept[0] && e.event.type === "agent.completed"),
+      8000,
+    )
+    client.close()
+    await host.stop()
+  })
+
+  test("per-user isolation: a client only sees and controls its own host's sessions", async () => {
+    const hostA = await startHost("user-a-token")
+    const hostB = await startHost("user-b-token")
+    const alice = await pairedClient("user-a-token")
+    const bob = await pairedClient("user-b-token")
+
+    const aIds = new Set<string>()
+    const bIds = new Set<string>()
+    const a1 = await createFromClient(alice, aIds)
+    const b1 = await createFromClient(bob, bIds)
+    alice.command({ type: "prompt.send", sessionId: a1, text: "alice's job" })
+    bob.command({ type: "prompt.send", sessionId: b1, text: "bob's job" })
+    await alice.waitForEvent(() => doneIn(alice, a1), 8000)
+    await bob.waitForEvent(() => doneIn(bob, b1), 8000)
+
+    // Nobody sees the other's events or sessions.
+    expect(alice.events.every((e) => e.sessionId === undefined || aIds.has(e.sessionId))).toBe(true)
+    expect(bob.events.every((e) => e.sessionId === undefined || bIds.has(e.sessionId))).toBe(true)
+    for (const m of alice.messages) {
+      if (m.kind === "sessions.snapshot") expect(m.sessions.some((s) => bIds.has(s.id))).toBe(false)
+    }
+    expect(JSON.stringify(alice.messages)).not.toContain("bob's job")
+
+    // Alice naming Bob's session id is refused by HER host and never reaches Bob's.
+    await new Promise((r) => setTimeout(r, 100)) // let Bob's trailing run.completed land
+    const bobEventsBefore = bob.events.length
+    alice.command({ type: "prompt.send", sessionId: b1, text: "hijack" })
+    alice.command({ type: "session.close", sessionId: b1 })
+    await alice.waitForEvent(
+      () => alice.messages.filter((m) => m.kind === "command.rejected").length >= 2,
+    )
+    for (const m of alice.messages) {
+      if (m.kind === "command.rejected") expect(m.reason).toBe("unknown_session")
+    }
+    await new Promise((r) => setTimeout(r, 100))
+    expect(bob.events.length).toBe(bobEventsBefore)
+    expect(hostB.manager.activeCount).toBe(1)
+
+    alice.close()
+    bob.close()
+    await hostA.stop()
+    await hostB.stop()
   })
 })

@@ -153,6 +153,14 @@ export class CodexAdapter implements HarnessAdapter {
     this.running.get(sessionId)?.kill("SIGTERM")
   }
 
+  /** Kill this session's subprocess (if any) and forget it; others untouched. */
+  async closeSession(sessionId: string): Promise<void> {
+    this.running.get(sessionId)?.kill("SIGTERM")
+    this.running.delete(sessionId)
+    this.sessions.delete(sessionId)
+    this.finished.delete(sessionId)
+  }
+
   /**
    * The project's uncommitted changes (working tree vs. git HEAD) — same
    * git-backed source OpenCodeAdapter uses (see git-diff.ts). Codex has no

@@ -64,4 +64,9 @@ export class RunTracker {
 
     return out
   }
+
+  /** Drop a closed session's run state so memory stays bounded (#137). */
+  forget(sessionId: string): void {
+    this.openRun.delete(sessionId)
+  }
 }

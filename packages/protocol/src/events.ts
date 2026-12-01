@@ -13,6 +13,7 @@ import {
   SessionCommentSchema,
 } from "./collab.js"
 import { ChangedFileSchema } from "./diff.js"
+import { ReviewSubmittedSchema } from "./review.js"
 
 /**
  * AgentEvent — the *normalized* view of anything a coding-agent runtime does.
@@ -60,6 +61,9 @@ export const AgentEventSchema = z.discriminatedUnion("type", [
     type: z.literal("diff.snapshot"),
     files: z.array(ChangedFileSchema),
     error: z.string().optional(),
+    // Worktree sessions (#138): the diff is the session's branch vs its base.
+    branch: z.string().optional(),
+    base: z.string().optional(),
   }),
   z.object({
     type: z.literal("permission.requested"),
@@ -108,7 +112,13 @@ export const AgentEventSchema = z.discriminatedUnion("type", [
     // Comment history (oldest first), sent in reply to `comments.list`.
     type: z.literal("comments.snapshot"),
     comments: z.array(SessionCommentSchema).max(MAX_COMMENT_HISTORY),
+    // #143: `true` = add these to the comments already shown instead of
+    // replacing them. The host sends diff-line comments in a second, appended
+    // snapshot, so an older client (which can't parse that anchor) drops only
+    // that frame and keeps the first one.
+    append: z.boolean().optional(),
   }),
+  ReviewSubmittedSchema,
   z.object({
     // A prompt someone sent to this session, so other viewers see who steered.
     // `commandId` is the sender's envelope messageId (lets it dedupe its own

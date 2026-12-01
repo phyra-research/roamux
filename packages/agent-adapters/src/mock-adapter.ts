@@ -51,19 +51,22 @@ const DEFAULT_MOCK_DIFF: ChangedFile[] = [
  *   - contains "test"       → runs `bun test` (a command)
  *   - contains "secret"     → the command carries a fake token (redaction demo)
  *   - contains "fail"       → emits agent.failed
+ *   - contains "crash"      → the (simulated) agent process dies mid-run
+ *   - contains review comments (#143) → the reply quotes the first file:line and comment
  *
  * Checkpoints (#140, via setCheckpoints) pause with a structured approval:
  *   - plan      → before any tool, with the step list
  *   - fileWrite → before the edit, with its diff
  *   - command   → before the command, with the command line
  * A deny ends the run; the host routes any feedback into the next turn.
+ *
  * Everything is timed with small delays so the UI shows a live stream.
  */
 export class MockAgentAdapter implements HarnessAdapter {
-  readonly id = "mock"
-  readonly displayName = "Mock"
+  readonly id: string
+  readonly displayName: string
   /** @deprecated use `id` */
-  readonly name = "mock"
+  readonly name: string
 
   /** The mock harness is always "installed". */
   isInstalled(): Promise<boolean> {
@@ -83,7 +86,14 @@ export class MockAgentAdapter implements HarnessAdapter {
   private diffFiles: ChangedFile[] = DEFAULT_MOCK_DIFF
   private diffError: string | null = null
 
-  constructor(opts: { stepMs?: number; seedSession?: boolean } = {}) {
+  /**
+   * `id` lets tests register two mock harnesses side by side (multi-adapter
+   * host); it defaults to "mock".
+   */
+  constructor(opts: { stepMs?: number; seedSession?: boolean; id?: string } = {}) {
+    this.id = opts.id ?? "mock"
+    this.name = this.id
+    this.displayName = opts.id ? `Mock (${opts.id})` : "Mock"
     this.stepMs = opts.stepMs ?? 350
     if (opts.seedSession ?? true) {
       const seed: AgentSession = {
@@ -139,6 +149,18 @@ export class MockAgentAdapter implements HarnessAdapter {
 
   async abortSession(sessionId: string): Promise<void> {
     this.aborters.get(sessionId)?.abort()
+  }
+
+  /** Stop the session's run (rejecting any pending permission) and forget it. */
+  async closeSession(sessionId: string): Promise<void> {
+    this.aborters.get(sessionId)?.abort()
+    this.aborters.delete(sessionId)
+    this.sessions.delete(sessionId)
+  }
+
+  /** Whether a run is in flight for this session (tests: proves cleanup). */
+  isRunning(sessionId: string): boolean {
+    return this.aborters.has(sessionId)
   }
 
   /** Seed the fixed diff `requestDiff` returns (used by tests + smoke). */
@@ -295,6 +317,17 @@ export class MockAgentAdapter implements HarnessAdapter {
         this.emit(sessionId, { type: "terminal.output", text: "✓ 10 pass, 0 fail" })
       }
 
+      if (/crash/i.test(prompt)) {
+        // Simulates the agent subprocess dying mid-run (e.g. OOM-killed): the
+        // run ends abruptly with a failure and no assistant message.
+        this.emit(sessionId, {
+          type: "agent.failed",
+          error: "agent process exited unexpectedly (simulated crash, exit 137)",
+        })
+        this.setStatus(sessionId, "error")
+        return
+      }
+
       if (/fail/i.test(prompt)) {
         this.emit(sessionId, {
           type: "agent.failed",
@@ -305,9 +338,12 @@ export class MockAgentAdapter implements HarnessAdapter {
       }
 
       await this.delay(ac.signal)
+      const review = reviewQuote(prompt)
       this.emit(sessionId, {
         type: "assistant.message",
-        text: `This project is a sample repository. You asked: "${prompt}".`,
+        text: review
+          ? `Addressing your review comment on ${review.at}: "${review.comment}" — updating it now.`
+          : `This project is a sample repository. You asked: "${prompt}".`,
       })
       this.finish(sessionId)
     } catch (err) {
@@ -397,4 +433,20 @@ export class MockAgentAdapter implements HarnessAdapter {
       )
     })
   }
+}
+
+/**
+ * The first inline review comment in a follow-up prompt (#143): the
+ * `path:line` it is anchored on and its body — lets tests and the local demo
+ * show the agent "quoting" the review it received.
+ */
+function reviewQuote(prompt: string): { at: string; comment: string } | undefined {
+  const lines = prompt.split("\n")
+  const i = lines.findIndex((l) => /^- .*, on \S+:\d+ /.test(l))
+  if (i < 0) return undefined
+  const at = /, on (\S+:\d+) /.exec(lines[i] ?? "")?.[1]
+  const body = lines
+    .slice(i + 1)
+    .find((l) => l.startsWith("    ") && !l.trimStart().startsWith(">") && !l.includes("[stale"))
+  return at && body ? { at, comment: body.trim() } : undefined
 }

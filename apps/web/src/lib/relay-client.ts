@@ -60,7 +60,23 @@ export type RelayState = {
   capabilities: HostCapabilities | null
   /** id → optimistically-tracked command (#111), across all sessions. */
   pendingCommands: Record<string, PendingCommand>
+  /** The host's most recent refusal (#137), e.g. the session limit was hit. */
+  rejection: CommandRejection | null
+  /** The most recent session end that kept a dirty worktree (#138), to tell the user. */
+  keptWorktree: KeptWorktree | null
 } & CollabState
+
+/** A session ended but its worktree had uncommitted changes, so the host kept it. */
+export type KeptWorktree = { sessionId: string; branch?: string; message: string; at: number }
+
+/** A host refusal (`command.rejected`), stamped with when it arrived. */
+export type CommandRejection = {
+  command: string
+  sessionId?: string
+  reason: "limit" | "unknown_session" | "invalid"
+  message: string
+  at: number
+}
 
 const EMPTY: RelayState = {
   status: "disconnected",
@@ -75,6 +91,8 @@ const EMPTY: RelayState = {
   capabilities: null,
   pendingCommands: {},
   ...EMPTY_COLLAB,
+  rejection: null,
+  keptWorktree: null,
 }
 
 /** The initial (pre-connect) snapshot, exported for the provider's fallback. */
@@ -183,6 +201,8 @@ export class RelayClient {
       checkpoints: {},
       diffs: {},
       ...EMPTY_COLLAB,
+      rejection: null,
+      keptWorktree: null,
     })
     this.connect()
   }
@@ -400,7 +420,20 @@ export class RelayClient {
         return
       }
       case "sessions.snapshot": {
-        this.set({ sessions: dedupeSessions(msg.sessions) })
+        this.applySessions(dedupeSessions(msg.sessions))
+        return
+      }
+      case "command.rejected": {
+        const { kind: _kind, ...rest } = msg
+        this.failPendingFor(msg.command, msg.sessionId)
+        this.set({ rejection: { ...rest, at: Date.now() } })
+        return
+      }
+      case "session.closed": {
+        if (msg.worktree === "kept") {
+          const { sessionId, branch, message } = msg
+          this.set({ keptWorktree: { sessionId, branch, message, at: Date.now() } })
+        }
         return
       }
       case "projects.snapshot": {
@@ -414,6 +447,45 @@ export class RelayClient {
       case "event": {
         this.applyEvent(env.sessionId, env.sequence, msg.event)
         return
+      }
+    }
+  }
+
+  /**
+   * Replace the session list. Sessions that were listed before and are now
+   * gone were closed on the host (#137) — drop their per-session state so a
+   * long-lived tab doesn't accumulate dead timelines.
+   */
+  private applySessions(sessions: AgentSession[]): void {
+    const live = new Set(sessions.map((s) => s.id))
+    const gone = this.state.sessions.map((s) => s.id).filter((id) => !live.has(id))
+    if (gone.length === 0) {
+      this.set({ sessions })
+      return
+    }
+    const timelines = { ...this.state.timelines }
+    const streaming = { ...this.state.streaming }
+    const permissions = { ...this.state.permissions }
+    const diffs = { ...this.state.diffs }
+    for (const id of gone) {
+      delete timelines[id]
+      delete streaming[id]
+      delete permissions[id]
+      delete diffs[id]
+    }
+    this.set({ sessions, timelines, streaming, permissions, diffs })
+  }
+
+  /** A refused command can't confirm — flip its optimistic entry to failed now. */
+  private failPendingFor(commandType: string, sessionId: string | undefined): void {
+    for (const cmd of Object.values(this.state.pendingCommands)) {
+      if (
+        cmd.status === "pending" &&
+        cmd.command.type === commandType &&
+        (sessionId === undefined || cmd.sessionId === sessionId)
+      ) {
+        this.clearTimeoutFor(cmd.id)
+        this.setPendingCommand({ ...cmd, status: "failed" })
       }
     }
   }
@@ -459,7 +531,13 @@ export class RelayClient {
       this.set({
         diffs: {
           ...this.state.diffs,
-          [sessionId]: { files: event.files, error: event.error, at: Date.now() },
+          [sessionId]: {
+            files: event.files,
+            error: event.error,
+            branch: event.branch,
+            base: event.base,
+            at: Date.now(),
+          },
         },
       })
       return
@@ -531,6 +609,7 @@ export class RelayClient {
       presence: next.presence,
       comments: next.comments,
       teammatePrompts: next.teammatePrompts,
+      reviews: next.reviews,
       collabSupported: next.collabSupported,
     })
     // Our own prompt echoed back is a real confirmation that the host took it.
@@ -545,6 +624,20 @@ export class RelayClient {
           cmd.status === "pending" &&
           cmd.messageId &&
           event.comment.id === `c_${cmd.messageId}`
+        ) {
+          this.clearTimeoutFor(cmd.id)
+          this.setPendingCommand({ ...cmd, status: "confirmed" })
+        }
+      }
+    }
+    // #143: our review was applied (id = r_{messageId}).
+    if (event.type === "review.submitted") {
+      for (const cmd of Object.values(this.state.pendingCommands)) {
+        if (
+          cmd.kind === "review" &&
+          cmd.status === "pending" &&
+          cmd.messageId &&
+          event.reviewId === `r_${cmd.messageId}`
         ) {
           this.clearTimeoutFor(cmd.id)
           this.setPendingCommand({ ...cmd, status: "confirmed" })

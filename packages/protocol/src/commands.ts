@@ -7,6 +7,12 @@ import {
   ViewerIdSchema,
   ViewerLabelSchema,
 } from "./collab.js"
+import {
+  MAX_REVIEW_COMMENTS,
+  ReviewCommentSchema,
+  ReviewVerdictSchema,
+  checkReview,
+} from "./review.js"
 
 /**
  * RemoteCommand — the *only* things a remote client is allowed to ask a host to
@@ -48,6 +54,11 @@ export const RemoteCommandSchema = z
       initialPrompt: z.string().optional(),
       /** #140: optional checkpoints to apply before the first prompt runs. */
       checkpoints: CheckpointConfigSchema.optional(),
+      // Run the session in its own git worktree on a fresh branch (#138). Opt-in;
+      // only offered for projects whose ProjectInfo says `worktrees: true`, so a
+      // new client never sends it to an old host (which would strip it and run in
+      // the main checkout).
+      worktree: z.boolean().optional(),
     }),
     z.object({
       // Ask the host to (re)send its current session list. Cheap, idempotent.
@@ -63,6 +74,13 @@ export const RemoteCommandSchema = z
       // Ask the host to (re)send its approved projects + installed harnesses, so
       // the New Session UI can populate its pickers.
       type: z.literal("projects.list"),
+    }),
+    z.object({
+      // End a session (#137): stop its run, release its subprocess, free its slot
+      // under the host's max-concurrent-sessions limit. Other sessions are
+      // untouched. Unlike session.abort, the session is gone afterwards.
+      type: z.literal("session.close"),
+      sessionId: z.string(),
     }),
     z.object({
       // #140: set this session's checkpoints (pause before plan / file writes /
@@ -104,6 +122,21 @@ export const RemoteCommandSchema = z
       type: z.literal("comments.list"),
       sessionId: z.string(),
     }),
+    z.object({
+      // #143: a review in one step — inline comments (queued for the agent
+      // through #141's comment queue) plus a verdict on a pending #140
+      // approval. `request_changes` = deny + the comments as feedback; without
+      // a permissionId it just sends the comments as the agent's next turn.
+      // An older host drops this variant whole (nothing half-applied).
+      type: z.literal("review.submit"),
+      sessionId: z.string(),
+      viewerId: ViewerIdSchema,
+      verdict: ReviewVerdictSchema,
+      permissionId: z.string().min(1).max(200).optional(),
+      comments: z.array(ReviewCommentSchema).max(MAX_REVIEW_COMMENTS).default([]),
+      summary: CommentTextSchema.optional(),
+      label: ViewerLabelSchema.optional(),
+    }),
   ])
   .superRefine((cmd, ctx) => {
     if (
@@ -116,6 +149,11 @@ export const RemoteCommandSchema = z
         path: ["feedback"],
         message: 'feedback is only valid with response "deny"',
       })
+    }
+    if (cmd.type === "review.submit") {
+      checkReview(cmd, (path, message) =>
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message }),
+      )
     }
   })
 

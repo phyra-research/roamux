@@ -61,6 +61,13 @@ export interface HarnessAdapter {
   abortSession(sessionId: string): Promise<void>
 
   /**
+   * End a session for good (#137): stop any run, kill its subprocess, and drop
+   * per-session state so nothing is orphaned. Must not affect other sessions.
+   * Optional — the host falls back to `abortSession` for harnesses without it.
+   */
+  closeSession?(sessionId: string): Promise<void>
+
+  /**
    * The set of files the agent has changed in this session, normalized to a
    * runtime-agnostic shape. Implementations translate their native diff/VCS
    * output; callers never see a runtime-specific type.

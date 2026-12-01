@@ -14,6 +14,9 @@ type UseDiff = {
   /** Whether the relay connection is live enough to send a diff.request. */
   connected: boolean
   request: () => void
+  /** Worktree sessions (#138): what this diff compares. */
+  branch: string | undefined
+  base: string | undefined
 }
 
 const NOT_CONNECTED_MSG =
@@ -61,5 +64,7 @@ export function useDiff(sessionId: string): UseDiff {
     hasLoaded: entry !== undefined,
     connected,
     request,
+    branch: entry?.branch,
+    base: entry?.base,
   }
 }

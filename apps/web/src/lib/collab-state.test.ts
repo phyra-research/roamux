@@ -72,3 +72,62 @@ describe("collab client state (#141)", () => {
     expect(s.teammatePrompts.s1?.map((p) => [p.commandId, p.at])).toEqual([["m-other", 2]])
   })
 })
+
+describe("review state (#143)", () => {
+  const inline = (id: string, createdAt: number): SessionComment => ({
+    ...comment(id),
+    anchor: { kind: "diff_line", path: "src/auth.ts", line: 3, side: "new", revision: "r1" },
+    createdAt,
+  })
+
+  test("an appended snapshot merges diff-line comments in order, without duplicates", () => {
+    let s = applyCollabEvent(
+      EMPTY_COLLAB,
+      "s1",
+      {
+        type: "comments.snapshot",
+        comments: [
+          { ...comment("a"), createdAt: 1 },
+          { ...comment("c"), createdAt: 3 },
+        ],
+      },
+      notMine,
+      1,
+    )
+    s = applyCollabEvent(
+      s,
+      "s1",
+      { type: "comments.snapshot", comments: [inline("b", 2), inline("b", 2)], append: true },
+      notMine,
+      2,
+    )
+    expect(s.comments.s1?.map((c) => c.id)).toEqual(["a", "b", "c"])
+    // A plain snapshot still replaces.
+    s = applyCollabEvent(s, "s1", { type: "comments.snapshot", comments: [] }, notMine, 3)
+    expect(s.comments.s1).toEqual([])
+  })
+
+  test("review.submitted is recorded once per review", () => {
+    const ev: AgentEvent = {
+      type: "review.submitted",
+      reviewId: "r_1",
+      verdict: "request_changes",
+      permissionId: "p1",
+      author: { userId: "u1", label: "dev" },
+      commentIds: ["c_1_0"],
+    }
+    expect(isCollabEvent(ev)).toBe(true)
+    let s = applyCollabEvent(EMPTY_COLLAB, "s1", ev, notMine, 5)
+    s = applyCollabEvent(s, "s1", ev, notMine, 6)
+    expect(s.reviews.s1).toEqual([
+      {
+        reviewId: "r_1",
+        verdict: "request_changes",
+        permissionId: "p1",
+        author: { userId: "u1", label: "dev" },
+        commentIds: ["c_1_0"],
+        at: 5,
+      },
+    ])
+  })
+})

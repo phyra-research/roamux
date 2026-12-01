@@ -203,9 +203,10 @@ The routing header (`protocolVersion`, `hostId`, `sessionId`, `messageId`) stays
 
 ### 5.2 Commands (the entire remote-control surface)
 
-`prompt.send` · `session.create(projectId, harnessType, initialPrompt, checkpoints?)` ·
+`prompt.send` · `session.create(projectId, harnessType, initialPrompt, checkpoints?, worktree?)` ·
 `run.cancel` · `permission.respond(allow|deny, feedback?)` · `checkpoints.set` ·
-`session.refresh` · `diff.request`.
+`session.refresh` · `diff.request` · `session.close` (as built, #137 — see §6.1) ·
+`review.submit` (#143 — see §8.3).
 
 ### 5.3 Events
 
@@ -253,6 +254,92 @@ stateDiagram-v2
 
 The session is daemon-owned; **phone disconnects do not end it**. A second device
 can join without restarting the harness (§9 late-join).
+
+### 6.1 Parallel sessions (#137, as built)
+
+A host runs **N sessions at once**. `HostSessionManager` owns the set:
+
+- **Ownership & routing.** Each live session is tracked together with the harness
+  adapter that runs it, and `prompt.send`, `session.abort`, `permission.respond` and
+  `diff.request` go to *that* adapter. There is no "primary adapter". A command that
+  names a session this host doesn't own is refused before any harness sees it.
+  Sessions a harness already knows about (OpenCode's existing sessions, for example)
+  are adopted when the list is read.
+- **Multiplexed event pump.** `manager.events()` merges every adapter's stream into
+  per-session queues. It drains them round-robin, so one chatty session can't starve
+  the others, and each session's events keep their order. The relay pump then adds
+  run ids and **per-session** `sequence` numbers (1, 2, 3, … with no gaps per session),
+  even though all sessions share one control channel.
+- **Limits.** `HOST_MAX_SESSIONS` (default 8) caps how many sessions *this daemon
+  started* can be live at once. Adopted sessions, such as an OpenCode history, are
+  listed and controllable but don't take a slot, so a long history never blocks new
+  work. A `session.create` over the cap is refused with
+  `command.rejected { reason: "limit" }`. Each session's event queue is capped by
+  `maxQueuedEventsPerSession` (default 1000, oldest dropped and counted), and all of a
+  session's state is deleted when it ends.
+- **Ending one session.** `session.close` stops the session's run, makes its harness
+  release its process (Claude Code and Codex SIGTERM that session's subprocess; OpenCode
+  sessions share one localhost `opencode serve`, so the run is aborted), and frees the
+  slot. Other sessions are untouched. `session.abort` still only stops the current run.
+- **Crash cleanup.** A failed run (non-zero exit) marks only that session `error`. If a
+  harness's whole event stream dies, its sessions get `agent.failed` and are released,
+  and the other harnesses keep pumping. `shutdown()` and the process `exit` hook close
+  every session, so no agent subprocess is left orphaned.
+- **Live list.** Whenever a session starts, ends or changes status, the host pushes
+  `sessions.snapshot` and `host.state` (`activeSessions`/`maxSessions`).
+
+**Protocol additions** are carried in the existing v1 envelope, and every one of them is
+Zod-validated wherever it crosses a trust boundary. CLAUDE.md §2 puts versioning on the
+envelope (`protocolVersion`), not on each message, so these additions do not bump it:
+`session.close` (command), `command.rejected` (host → client, forwarded by the relay;
+only messages the host wrote itself, never raw harness errors) and optional
+`HostInfo.maxSessions`. Older peers stay safe. An unknown `kind` or command fails
+`parseWith` and the frame is dropped, and an old host simply ignores `session.close`.
+
+### 6.2 Per-session git worktrees (#138, as built)
+
+A session can run in **its own git worktree on its own branch**, so parallel sessions
+on one repo don't share files and each one has a clean diff. It is opt-in per session
+(the New Session **Isolated branch** toggle → `session.create { worktree: true }`).
+
+- **Where.** `WorktreeManager` (`apps/host/src/worktrees.ts`) creates
+  `<HOST_WORKTREE_DIR>/<projectId>/<key>` (default `~/.roamux/worktrees`) with
+  `git worktree add -b roamux/s-<key> <dir> <HEAD sha>`. `<key>` is 8 random hex chars.
+  The folder must be outside every approved repo. A project that overlaps it, isn't a
+  git repo, or has no commits advertises `ProjectInfo.worktrees: false` and refuses
+  `worktree: true`. With several approved repos (`HOST_PROJECTS`), each session's
+  worktree comes from its own project's repo. A project approved at a subdirectory
+  runs the agent in the same subdirectory of the worktree.
+- **Base.** The branch is cut from the main checkout's **HEAD commit**, so uncommitted
+  changes in your checkout are *not* in the worktree. Commit them first if the agent
+  needs them.
+- **Diff.** `diff.request` for a worktree session is computed by the host: the
+  worktree (commits on the branch, uncommitted edits and untracked files) against the
+  base commit. `diff.snapshot` carries `branch` and `base` (e.g. `main@1a2b3c4`).
+- **Teardown.** When the session ends (`session.close`, a harness crash, or host
+  shutdown), the host waits for the agent to exit, then runs `git status`. A clean
+  worktree is removed with `git worktree remove` (no `--force`), and **the branch
+  is kept**. A worktree with uncommitted changes is **never deleted**: it stays on
+  disk, and the client gets `session.closed { worktree: "kept", branch, uncommittedFiles }`,
+  which the UI shows. Commit it on the branch or delete it by hand.
+- **Prune on start.** No session survives a restart, so the host re-checks every
+  recorded worktree at startup with the same rule (clean → removed, dirty → kept and
+  logged) and runs `git worktree prune` for folders deleted by hand.
+- **Safety.** Only argv `execFile` git runs, and no client input reaches argv or a
+  path: projects resolve through the approved table, and keys and branches are
+  host-generated and re-checked. Every worktree path is asserted to be under the root.
+  `worktree add/remove/prune` are serialized per repo (git's index and ref locks). The
+  host never pushes, never uses `--force`, never stashes or checks out in the main
+  repo, and never touches any branch other than the session's own. The one deletion
+  is `git branch -d` of a just-created branch whose harness failed to start.
+- **Wire.** All additions are optional v1 fields: `session.create.worktree`,
+  `ProjectInfo.worktrees`, `AgentSession.worktree { branch, base }`,
+  `diff.snapshot.branch/base` and the new `session.closed` kind. A worktree session's
+  `projectPath` is dropped, so no absolute host path is sent. Old clients strip the
+  fields and drop the unknown kind. New clients only offer the toggle when the host
+  advertises it, so an old host is never asked for a worktree it would silently ignore.
+- **Accumulation.** Kept worktrees and `roamux/s-*` branches pile up until you delete
+  them (`git worktree remove`, `git branch -d`). A cleanup command is a follow-up.
 
 ---
 
@@ -435,6 +522,66 @@ single-user; the org model swaps in its own.
 whole by older peers (`collab.test.ts` checks this against frozen schemas). An
 older host ignores the commands, and the panel then says the host doesn't
 support comments.
+
+### 8.3 Review: plan + diff, inline comments, review-then-approve (#143)
+
+The session page has a **Review** view. It shows the agent's plan (the pending
+#140 `plan` approval, or a proposed `file_edit`) beside the session's diff (the
+#138 per-session or worktree diff, with branch and base), one file at a time
+with old and new line numbers. The user taps a diff line or a plan step to add
+a draft comment, then submits the whole review in one step. The view opens by
+itself when a plan or file-write approval arrives.
+
+This adds no second comment system and no new auth path. Inline comments are
+#141 comments with a new anchor kind. The verdict goes through the #140
+`ApprovalBroker`. `ReviewCoordinator` (`apps/host/src/review.ts`) only
+connects the two.
+
+| Client → host | Host → everyone on the session |
+|---|---|
+| `diff.request` (unchanged) | `diff.snapshot`, where each file now carries `revision` (a sha256 of its path + patch, 16 hex) |
+| `review.submit {viewerId, verdict: approve\|deny\|request_changes, permissionId?, comments: [{anchor, text}] ≤ 20, summary?}` | `comment.added` per comment, `permission.resolved`, then `review.submitted {reviewId, verdict, author, commentIds}` |
+| `comment.post` with `anchor: {kind: "diff_line", path, line, side: old\|new, revision, base?}` | `comment.added` |
+| `comments.list` | `comments.snapshot` (session and plan-step comments), then a second `comments.snapshot {append: true}` with the diff-line comments |
+
+- **One step, all or nothing.** The host authorizes once, using the #141/#140
+  policy. It then checks that `permissionId` is still pending and that the
+  batch fits the agent queue (≤ 20 comments, ≤ 8000 characters). Only after
+  that does it post the comments and answer the approval. A sender who fails
+  authorization gets no events and causes no effect. An authorized review that
+  can't be applied comes back as `command.rejected` and changes nothing.
+- **Verdicts.**
+  - `approve` allows the action; the comments follow as the next turn after
+    the run.
+  - `deny` denies the action.
+  - `request_changes` denies with feedback (the summary, or a default line).
+    The broker's existing `flushFeedback` then sends that feedback plus the
+    queued comments as **one** next turn.
+  - Without a pending approval, `request_changes` sends the review (with the
+    summary as a session comment) as the agent's next instruction straight
+    away when the session is idle.
+- **What the agent reads.** Each diff-line comment names `path:line`, the side
+  and the diff base. It quotes the redacted patch lines around the anchored
+  line (±2 lines, at most 600 characters). When the file's revision has changed
+  since the comment was written, the host marks it `[stale: …]` and quotes
+  nothing. Staleness is judged against the last diff the host served. The UI
+  shows the same check as an "outdated" badge.
+- **Security.**
+  - Anchor paths must be repo-relative: no leading `/` or `\`, no drive
+    letter, no `..`.
+  - Comment text, summaries, anchor labels and quoted diff lines go through
+    the #140 redactor before they reach other viewers or the agent.
+  - No host path is ever sent to a client.
+  - The quoted context is computed and kept host-side; it never goes on the
+    wire.
+
+**Compatibility.** `protocolVersion` stays 1 (`review.test.ts` checks this
+against frozen pre-#143 schemas).
+- An older host drops `review.submit` and diff-line `comment.post` whole. It
+  also sends no diff `revision`, so the UI keeps the diff read-only and leaves
+  answering to the normal approval card.
+- An older client drops `review.submitted` and the appended diff-line snapshot,
+  but keeps the first snapshot. It only loses sight of diff-line comments.
 
 ---
 

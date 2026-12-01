@@ -19,6 +19,9 @@ export type TimelineEntry = {
 export type DiffView = {
   files: ChangedFile[]
   error?: string
+  /** Worktree sessions (#138): the session's branch and what it was cut from. */
+  branch?: string
+  base?: string
   /** When this snapshot landed — also the key the loading hook watches. */
   at: number
 }
@@ -46,7 +49,13 @@ export type SessionCheckpoints = {
   supported: boolean
 }
 
-export type PendingCommandKind = "prompt" | "abort" | "permission" | "checkpoints" | "comment"
+export type PendingCommandKind =
+  | "prompt"
+  | "abort"
+  | "permission"
+  | "checkpoints"
+  | "comment"
+  | "review"
 export type PendingCommandStatus = "pending" | "confirmed" | "failed"
 
 /**

@@ -7,6 +7,7 @@ import { DiffView } from "@/components/diff-view"
 import { EventLine } from "@/components/event-line"
 import { PermissionCard } from "@/components/permission-card"
 import { PresenceBar } from "@/components/presence-bar"
+import { ReviewPanel } from "@/components/review-panel"
 import { StatusStrip, deriveStatusStrip } from "@/components/status-strip"
 import { ToolCallCard, groupTimelineEntries } from "@/components/tool-call"
 import { StreamingBox, type Turn, TurnBlock, groupIntoTurns } from "@/components/turn"
@@ -17,6 +18,7 @@ import { useRelay } from "@/lib/relay-provider"
 import { SessionMembersRoot, useSessionMembers } from "@/lib/session-members"
 import type { PendingCommand, PendingCommandKind } from "@/lib/types"
 import type { CommentAnchor } from "@openremote/protocol"
+import { useRouter } from "next/navigation"
 import { use, useEffect, useMemo, useRef, useState } from "react"
 
 const SUGGESTED_PROMPT = "Read README.md and tell me what this project does"
@@ -63,10 +65,12 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
 function SessionView({ sessionId }: { sessionId: string }) {
   const { state, sendCommand, sendCommandOptimistic, retryCommand, viewerId } = useRelay()
   const people = useSessionMembers()
+  const router = useRouter()
   const [text, setText] = useState("")
   const [composerFocused, setComposerFocused] = useState(false)
   const [commentsOpen, setCommentsOpen] = useState(false)
   const [commentAnchor, setCommentAnchor] = useState<CommentAnchor | undefined>()
+  const [reviewOpen, setReviewOpen] = useState(false)
   const streamEndRef = useRef<HTMLDivElement>(null)
 
   const session = state.sessions.find((s) => s.id === sessionId)
@@ -120,6 +124,17 @@ function SessionView({ sessionId }: { sessionId: string }) {
     return rows.sort((a, b) => a.at - b.at)
   }, [turns, pendingPrompts, teammatePrompts])
   const commentPending = latestPending(state.pendingCommands, sessionId, "comment")
+  const reviewPending = latestPending(state.pendingCommands, sessionId, "review")
+
+  // #143: a plan or file-write approval is exactly what the review view is
+  // for — open it when one arrives (once per approval; Close sticks).
+  const reviewableId =
+    permission?.action?.kind === "plan" || permission?.action?.kind === "file_edit"
+      ? permission.permissionId
+      : undefined
+  useEffect(() => {
+    if (reviewableId) setReviewOpen(true)
+  }, [reviewableId])
 
   // ── #141 presence: heartbeat while this tab is on the session ─────────────
   const connected = state.status === "connected"
@@ -205,6 +220,26 @@ function SessionView({ sessionId }: { sessionId: string }) {
 
       <main className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
         <DiffView sessionId={sessionId} />
+        {reviewOpen ? (
+          <ReviewPanel
+            sessionId={sessionId}
+            permission={permission}
+            comments={state.comments[sessionId] ?? []}
+            pending={reviewPending}
+            onRetry={retryCommand}
+            onClose={() => setReviewOpen(false)}
+            onSubmit={(review) =>
+              sendCommandOptimistic(
+                { type: "review.submit", sessionId, viewerId, label, ...review },
+                { kind: "review" },
+              )
+            }
+          />
+        ) : (
+          <Button variant="secondary" size="sm" onClick={() => setReviewOpen(true)}>
+            Review plan &amp; changes
+          </Button>
+        )}
         <CheckpointsControl
           current={state.checkpoints[sessionId]}
           pending={checkpointsPending}
@@ -358,6 +393,20 @@ function SessionView({ sessionId }: { sessionId: string }) {
           loading={abortPending?.status === "pending"}
         >
           Stop
+        </Button>
+        {/* Ends the session for good (#137): stops its agent process and frees
+            the slot. Other sessions on the host are unaffected. */}
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-full"
+          onClick={() => {
+            sendCommand({ type: "session.close", sessionId })
+            router.back()
+          }}
+          disabled={state.status !== "connected" || !session}
+        >
+          End session
         </Button>
         {abortPending?.status === "failed" ? (
           <div className="flex items-center justify-between gap-2">
