@@ -148,6 +148,7 @@ apps/web     Next.js UI + API (app/api/*) + Supabase auth. Deploys to Vercel.
 packages/protocol        Zod envelopes, commands/events, Transport (WS + Ably), channels.
 packages/agent-adapters  HarnessAdapter + MockAgentAdapter + OpenCodeAdapter.
 packages/db              Postgres schema, migration runner, typed repos.
+packages/provisioners    HostProvisioner seam: Local / Prime Intellect / Sail cloud hosts (docs/cloud-hosts.md).
 supabase/migrations      control-plane SQL (single source; local + prod).
 scripts/                 dev orchestration, check.ts, build-cli.ts.
 docs/                    architecture.md (V0) + beta-architecture.md (live design).
