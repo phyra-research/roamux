@@ -46,6 +46,13 @@ export const RemoteCommandSchema = z.discriminatedUnion("type", [
     // the New Session UI can populate its pickers.
     type: z.literal("projects.list"),
   }),
+  z.object({
+    // End a session (#137): stop its run, release its subprocess, free its slot
+    // under the host's max-concurrent-sessions limit. Other sessions are
+    // untouched. Unlike session.abort, the session is gone afterwards.
+    type: z.literal("session.close"),
+    sessionId: z.string(),
+  }),
 ])
 
 export type RemoteCommand = z.infer<typeof RemoteCommandSchema>

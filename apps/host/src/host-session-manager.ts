@@ -1,48 +1,126 @@
-import type { HarnessAdapter } from "@openremote/agent-adapters"
-import type { AgentSession, HostCapabilities } from "@openremote/protocol"
+import type { HarnessAdapter, SessionEvent } from "@openremote/agent-adapters"
+import type { AgentEvent, AgentSession, HostCapabilities } from "@openremote/protocol"
 import type { HostStore } from "./store.js"
 
+/** Why the manager refused a request — mirrors `command.rejected.reason`. */
+export type RejectionReason = "limit" | "unknown_session" | "invalid"
+
 /**
- * HostSessionManager — owns daemon-side session creation for the host (Beta §6).
+ * A refusal the client should see (sent back as `command.rejected`). Only these
+ * host-authored messages go on the wire — raw harness errors may contain local
+ * paths, so those are logged on the host, never forwarded (CLAUDE.md §3).
+ */
+export class SessionRejection extends Error {
+  constructor(
+    readonly reason: RejectionReason,
+    message: string,
+    readonly sessionId?: string,
+  ) {
+    super(message)
+    this.name = "SessionRejection"
+  }
+}
+
+export type HostSessionManagerOptions = {
+  /** Max concurrently live sessions on this host (HOST_MAX_SESSIONS). */
+  maxSessions?: number
+  /**
+   * Per-session cap on events waiting to be forwarded. Bounds memory if one
+   * session floods faster than the transport drains; the oldest are dropped.
+   */
+  maxQueuedEventsPerSession?: number
+  log?: (msg: string) => void
+}
+
+export const DEFAULT_MAX_SESSIONS = 8
+export const DEFAULT_MAX_QUEUED_EVENTS_PER_SESSION = 1000
+/** How many closed ids we remember (so a harness that still lists them, like
+ * OpenCode, doesn't get them re-adopted). Bounded so it can't grow forever. */
+const MAX_REMEMBERED_CLOSED = 1000
+
+type Managed = { session: AgentSession; adapter: HarnessAdapter }
+
+/**
+ * HostSessionManager — owns every daemon-side session on this host (Beta §6, #137).
  *
- * It is the guardrail between a remote `session.create` and actually launching a
- * harness:
- *   1. validate the harnessType is INSTALLED on this host,
- *   2. resolve the client-supplied projectId → a locally APPROVED absolute path
- *      (clients never send paths, Beta §13.2),
- *   3. only then ask the adapter to create the session.
- *
- * V0 has a single adapter per host; the manager keys adapters by harness id so
- * multiple harnesses (OpenCode / Claude Code / …) can coexist later without
- * changing callers. It also reports the host's capabilities (approved projects +
- * installed harnesses) for the New Session picker.
+ * - **Guardrail:** `createSession` only launches an INSTALLED harness on an
+ *   APPROVED project (clients send a projectId, never a path — Beta §13.2), and
+ *   only while under `maxSessions`.
+ * - **Ownership:** each live session is tracked with the adapter that runs it,
+ *   so commands route to *that* session's harness (no "primary adapter").
+ *   Commands for a session this host doesn't own are rejected before any
+ *   adapter sees them. Sessions a harness already knows about (OpenCode's
+ *   existing ones, the mock's seed) are adopted on listing.
+ * - **Multiplexed event pump:** `events()` fans in every adapter's stream into
+ *   per-session bounded queues, drained round-robin so a chatty session can't
+ *   starve the others. Per-session order is preserved.
+ * - **Lifecycle:** `closeSession` kills that one session's subprocess and drops
+ *   all of its state; a harness whose event stream dies has its sessions failed
+ *   and released; `shutdown` closes everything.
  */
 export class HostSessionManager {
-  private readonly adapters = new Map<string, HarnessAdapter>()
+  readonly maxSessions: number
+  private readonly maxQueued: number
+  private readonly log: (msg: string) => void
 
-  constructor(private readonly store: HostStore) {}
+  private readonly adapters = new Map<string, HarnessAdapter>()
+  private readonly sessions = new Map<string, Managed>()
+  private readonly closed = new Set<string>()
+
+  // ── multiplexer state ──
+  private readonly queues = new Map<string, AgentEvent[]>()
+  /** Session ids with queued events, in round-robin order. */
+  private readonly ready = new Set<string>()
+  private readonly dropped = new Map<string, number>()
+  /** Sessions of a crashed harness, released once their failure event drains. */
+  private readonly pendingRelease = new Set<string>()
+  private wake: (() => void) | null = null
+  private pumping = false
+  private stopping = false
+
+  private readonly changeListeners = new Set<() => void>()
+  private readonly closeListeners = new Set<(sessionId: string) => void>()
+
+  constructor(
+    private readonly store: HostStore,
+    opts: HostSessionManagerOptions = {},
+  ) {
+    this.maxSessions = opts.maxSessions ?? DEFAULT_MAX_SESSIONS
+    this.maxQueued = opts.maxQueuedEventsPerSession ?? DEFAULT_MAX_QUEUED_EVENTS_PER_SESSION
+    this.log = opts.log ?? (() => {})
+  }
 
   /** Register a harness adapter under its id (e.g. "opencode"). */
   register(adapter: HarnessAdapter): void {
     this.adapters.set(adapter.id, adapter)
-  }
-
-  /** The primary adapter (first registered) — used for legacy single-adapter paths. */
-  primary(): HarnessAdapter | undefined {
-    return this.adapters.values().next().value
+    if (this.pumping) this.drainAdapter(adapter)
   }
 
   adapterFor(harnessType: string): HarnessAdapter | undefined {
     return this.adapters.get(harnessType)
   }
 
-  /** All sessions across all registered harnesses. */
+  /** Live sessions this host currently owns. */
+  get activeCount(): number {
+    return this.sessions.size
+  }
+
+  /** Fires when the session set or any session's status changes. */
+  onSessionsChanged(fn: () => void): () => void {
+    this.changeListeners.add(fn)
+    return () => this.changeListeners.delete(fn)
+  }
+
+  /** Fires once per session when it is closed or released. */
+  onSessionClosed(fn: (sessionId: string) => void): () => void {
+    this.closeListeners.add(fn)
+    return () => this.closeListeners.delete(fn)
+  }
+
+  /** All live sessions across all registered harnesses. */
   async listSessions(): Promise<AgentSession[]> {
-    const all: AgentSession[] = []
-    for (const adapter of this.adapters.values()) {
-      all.push(...(await adapter.listSessions()))
-    }
-    return all
+    await this.adoptFromAdapters()
+    return [...this.sessions.values()].map((m) => ({ ...m.session }))
   }
 
   /** Approved projects + installed harnesses, for `projects.snapshot`. */
@@ -58,10 +136,31 @@ export class HostSessionManager {
   }
 
   /**
-   * Create a daemon-owned session from a validated request. Throws a clear error
-   * (surfaced to the client as a failure) if the harness isn't installed or the
-   * project isn't approved — the two guardrails that keep this from becoming an
-   * arbitrary-code-execution surface.
+   * The adapter running `sessionId`. Throws `SessionRejection("unknown_session")`
+   * if this host doesn't own it — commands never reach a harness for a session
+   * id a client made up.
+   */
+  async adapterForSession(sessionId: string): Promise<HarnessAdapter> {
+    let managed = this.sessions.get(sessionId)
+    if (!managed) {
+      await this.adoptFromAdapters()
+      managed = this.sessions.get(sessionId)
+    }
+    if (!managed) {
+      throw new SessionRejection(
+        "unknown_session",
+        `session "${sessionId}" is not running on this host`,
+        sessionId,
+      )
+    }
+    return managed.adapter
+  }
+
+  /**
+   * Create a daemon-owned session from a validated request. Throws if the
+   * harness isn't installed, the project isn't approved, or the host is at its
+   * concurrent-session limit — the guardrails that keep this from becoming an
+   * arbitrary-code-execution (or resource-exhaustion) surface.
    */
   async createSession(input: {
     projectId: string
@@ -69,17 +168,259 @@ export class HostSessionManager {
     initialPrompt?: string
   }): Promise<AgentSession> {
     const adapter = this.adapters.get(input.harnessType)
-    if (!adapter) throw new Error(`harness "${input.harnessType}" is not available on this host`)
+    if (!adapter) {
+      throw new SessionRejection(
+        "invalid",
+        `harness "${input.harnessType}" is not available on this host`,
+      )
+    }
     if (!(await adapter.isInstalled())) {
-      throw new Error(`harness "${input.harnessType}" is not installed`)
+      throw new SessionRejection("invalid", `harness "${input.harnessType}" is not installed`)
     }
     const absPath = this.store.resolveProjectPath(input.projectId)
-    if (!absPath) throw new Error(`project "${input.projectId}" is not approved on this host`)
+    if (!absPath) {
+      throw new SessionRejection(
+        "invalid",
+        `project "${input.projectId}" is not approved on this host`,
+      )
+    }
+
+    await this.adoptFromAdapters()
+    if (this.sessions.size >= this.maxSessions) {
+      throw new SessionRejection(
+        "limit",
+        `this host is at its limit of ${this.maxSessions} concurrent sessions — end one first`,
+      )
+    }
 
     const session = await adapter.createSession(absPath)
+    this.track(session, adapter)
     if (input.initialPrompt && input.initialPrompt.trim().length > 0) {
       await adapter.sendPrompt(session.id, input.initialPrompt)
     }
-    return session
+    return { ...session }
+  }
+
+  /**
+   * End one session: kill its subprocess (via the harness), drop its queued
+   * events and state, free its slot. Other sessions are untouched.
+   */
+  async closeSession(sessionId: string): Promise<void> {
+    const adapter = await this.adapterForSession(sessionId)
+    this.release(sessionId)
+    try {
+      if (adapter.closeSession) await adapter.closeSession(sessionId)
+      else await adapter.abortSession(sessionId)
+    } catch (err) {
+      this.log(`close ${sessionId}: harness cleanup failed: ${(err as Error).message}`)
+    }
+  }
+
+  /**
+   * Synchronous last-resort cleanup for `process.on("exit")`: fire every
+   * session's close so harnesses SIGTERM their subprocesses before we die —
+   * no orphaned agents even on a crash path that skipped `shutdown()`.
+   */
+  closeAllNow(): void {
+    for (const [id, { adapter }] of this.sessions) {
+      void adapter.closeSession?.(id).catch(() => {})
+    }
+  }
+
+  /** Close every session, then stop every harness. Idempotent. */
+  async shutdown(): Promise<void> {
+    if (this.stopping) return
+    this.stopping = true
+    for (const id of [...this.sessions.keys()]) {
+      await this.closeSession(id).catch(() => {})
+    }
+    for (const adapter of this.adapters.values()) {
+      await adapter.stop().catch(() => {})
+    }
+    this.wake?.()
+  }
+
+  /**
+   * The multiplexed, session-tagged event stream from ALL harnesses. Single
+   * consumer (the relay pump). Per-session order is preserved; sessions are
+   * interleaved round-robin. Ends after `shutdown()`.
+   */
+  events(): AsyncIterable<SessionEvent> {
+    if (!this.pumping) {
+      this.pumping = true
+      for (const adapter of this.adapters.values()) this.drainAdapter(adapter)
+    }
+    return { [Symbol.asyncIterator]: () => ({ next: () => this.nextEvent() }) }
+  }
+
+  /** Events dropped for a session because its queue overflowed (observability). */
+  droppedCount(sessionId: string): number {
+    return this.dropped.get(sessionId) ?? 0
+  }
+
+  // ── internals ──────────────────────────────────────────────────────────────
+
+  private track(session: AgentSession, adapter: HarnessAdapter): void {
+    if (this.sessions.has(session.id)) return
+    this.sessions.set(session.id, { session: { ...session }, adapter })
+    this.emitChanged()
+  }
+
+  /** Adopt sessions a harness already knows about (and we haven't closed). */
+  private async adoptFromAdapters(): Promise<void> {
+    for (const adapter of this.adapters.values()) {
+      let listed: AgentSession[]
+      try {
+        listed = await adapter.listSessions()
+      } catch (err) {
+        this.log(`${adapter.id}: listSessions failed: ${(err as Error).message}`)
+        continue
+      }
+      for (const s of listed) {
+        if (!this.closed.has(s.id) && !this.sessions.has(s.id)) this.track(s, adapter)
+      }
+    }
+  }
+
+  /** Forget a session and everything held for it. */
+  private release(sessionId: string): void {
+    if (!this.sessions.delete(sessionId)) return
+    this.closed.add(sessionId)
+    if (this.closed.size > MAX_REMEMBERED_CLOSED) {
+      const oldest = this.closed.values().next().value
+      if (oldest !== undefined) this.closed.delete(oldest)
+    }
+    this.queues.delete(sessionId)
+    this.ready.delete(sessionId)
+    this.dropped.delete(sessionId)
+    for (const fn of this.closeListeners) fn(sessionId)
+    this.emitChanged()
+  }
+
+  private emitChanged(): void {
+    for (const fn of this.changeListeners) fn()
+  }
+
+  /** Pump one adapter's stream into the per-session queues until it ends. */
+  private drainAdapter(adapter: HarnessAdapter): void {
+    void (async () => {
+      let failure: string | null = null
+      try {
+        for await (const { sessionId, event } of adapter.events()) {
+          this.enqueue(sessionId, event)
+        }
+      } catch (err) {
+        failure = (err as Error).message
+      }
+      if (this.stopping) return
+      // The harness's stream died under us — its sessions can't make progress.
+      // Fail them visibly, release their slots, and best-effort kill whatever
+      // subprocesses they still hold. Other harnesses keep pumping.
+      const reason = failure ?? "event stream ended"
+      this.log(`harness ${adapter.id} stopped unexpectedly (${reason}); releasing its sessions`)
+      for (const [id, managed] of [...this.sessions]) {
+        if (managed.adapter !== adapter) continue
+        this.enqueue(id, {
+          type: "agent.failed",
+          error: `harness ${adapter.id} crashed: ${reason}`,
+        })
+        // Let the failure event flush before the session's queue is dropped.
+        this.releaseAfterFlush(id)
+        void adapter.closeSession?.(id).catch(() => {})
+      }
+    })()
+  }
+
+  private releaseAfterFlush(sessionId: string): void {
+    const managed = this.sessions.get(sessionId)
+    if (managed) managed.session.status = "error"
+    this.pendingRelease.add(sessionId)
+    this.wake?.()
+  }
+
+  private enqueue(sessionId: string, event: AgentEvent): void {
+    if (this.closed.has(sessionId)) return // late events from a closed session
+    let q = this.queues.get(sessionId)
+    if (!q) {
+      q = []
+      this.queues.set(sessionId, q)
+    }
+    q.push(event)
+    if (q.length > this.maxQueued) {
+      q.shift()
+      const n = (this.dropped.get(sessionId) ?? 0) + 1
+      this.dropped.set(sessionId, n)
+      if (n === 1 || n % 100 === 0) {
+        this.log(`session ${sessionId}: event queue full, dropped ${n} oldest event(s)`)
+      }
+    }
+    this.ready.add(sessionId)
+    this.updateStatus(sessionId, event)
+    this.wake?.()
+  }
+
+  private async nextEvent(): Promise<IteratorResult<SessionEvent>> {
+    for (;;) {
+      // Round-robin: take one event from the session at the head, then move it
+      // to the back if it still has more.
+      const sessionId = this.ready.values().next().value
+      if (sessionId !== undefined) {
+        this.ready.delete(sessionId)
+        const q = this.queues.get(sessionId)
+        const event = q?.shift()
+        if (q && q.length > 0) this.ready.add(sessionId)
+        else this.maybeReleasePending(sessionId)
+        if (event) return { value: { sessionId, event }, done: false }
+        continue
+      }
+      for (const id of [...this.pendingRelease]) this.maybeReleasePending(id)
+      if (this.stopping) return { value: undefined, done: true }
+      await new Promise<void>((resolve) => {
+        this.wake = () => {
+          this.wake = null
+          resolve()
+        }
+      })
+    }
+  }
+
+  private maybeReleasePending(sessionId: string): void {
+    if (!this.pendingRelease.has(sessionId)) return
+    if ((this.queues.get(sessionId)?.length ?? 0) > 0) return
+    this.pendingRelease.delete(sessionId)
+    this.release(sessionId)
+  }
+
+  /** Keep each session's status current from its events, for the session list. */
+  private updateStatus(sessionId: string, event: AgentEvent): void {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return
+    const next = statusAfter(managed.session.status, event)
+    if (next === managed.session.status) return
+    managed.session.status = next
+    managed.session.updatedAt = Date.now()
+    this.emitChanged()
+  }
+}
+
+function statusAfter(current: AgentSession["status"], event: AgentEvent): AgentSession["status"] {
+  switch (event.type) {
+    case "agent.waiting":
+    case "permission.requested":
+      return "waiting"
+    case "agent.completed":
+      return "idle"
+    case "agent.failed":
+      return "error"
+    case "assistant.delta":
+    case "assistant.message":
+    case "tool.started":
+    case "tool.completed":
+    case "terminal.output":
+    case "file.changed":
+    case "permission.resolved":
+      return "running"
+    default:
+      return current
   }
 }

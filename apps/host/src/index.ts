@@ -161,7 +161,7 @@ async function main(): Promise<void> {
 
   // The manager owns session creation across harnesses. Register this adapter
   // and approve the default project so it's immediately usable from a client.
-  const manager = new HostSessionManager(store)
+  const manager = new HostSessionManager(store, { maxSessions: config.maxSessions, log })
   manager.register(adapter)
   const defaultId = projectIdFor(config.defaultProjectPath)
   store.approveProject({
@@ -175,7 +175,8 @@ async function main(): Promise<void> {
     name: identity.name,
     online: true,
     adapter: adapter.name,
-    activeSessions: 0,
+    activeSessions: manager.activeCount,
+    maxSessions: manager.maxSessions,
   })
 
   printBanner(config, hostInfo(), identity.pairingToken)
@@ -274,7 +275,8 @@ async function main(): Promise<void> {
     }
 
     connection.stop()
-    await adapter.stop()
+    // Closes every session (killing its subprocess), then stops the harnesses.
+    await manager.shutdown()
     opencode?.stop()
     store.close()
     process.exit(0)
@@ -286,6 +288,12 @@ async function main(): Promise<void> {
     setTimeout(() => process.exit(0), 2000)
     void shutdown()
   }
+  // Even on a fatal/uncaught path that never reaches shutdown(), signal every
+  // session's subprocess on the way out (sync — "exit" handlers can't await).
+  process.on("exit", () => {
+    manager.closeAllNow()
+    opencode?.stop()
+  })
   process.on("SIGINT", shutdownWithCap)
   process.on("SIGTERM", shutdownWithCap)
 }
@@ -307,6 +315,7 @@ function printHelp(): void {
     DEFAULT_PROJECT_PATH=<dir>    Project the agent works on (default: current dir)
     AGENT_ADAPTER=opencode|mock   Which agent runtime (default: opencode)
     HOST_NAME=<name>              Display name for this machine
+    HOST_MAX_SESSIONS=<n>         Max agent sessions running at once (default: 8)
 
   Quick start:
     1) roamux login           # approve in your browser

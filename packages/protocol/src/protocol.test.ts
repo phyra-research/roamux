@@ -229,3 +229,61 @@ describe("agent events", () => {
     ).toBe(false)
   })
 })
+
+describe("parallel sessions (#137)", () => {
+  test("session.close round-trips inside a v1 envelope", () => {
+    const env = createEnvelope(
+      { kind: "command", command: { type: "session.close", sessionId: "s1" } },
+      { deviceId: "web" },
+    )
+    const parsed = parseWith(ClientToRelayEnvelopeSchema, serialize(env))
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok) expect(parsed.value.protocolVersion).toBe(PROTOCOL_VERSION)
+    expect(RemoteCommandSchema.safeParse({ type: "session.close" }).success).toBe(false)
+  })
+
+  test("command.rejected round-trips host → relay → client", () => {
+    const env = createEnvelope(
+      {
+        kind: "command.rejected",
+        command: "session.create",
+        reason: "limit",
+        message: "host is at its limit of 3 concurrent sessions",
+      },
+      { deviceId: "host" },
+    )
+    expect(parseWith(HostToRelayEnvelopeSchema, serialize(env)).ok).toBe(true)
+    expect(parseWith(RelayToClientEnvelopeSchema, serialize(env)).ok).toBe(true)
+  })
+
+  test("command.rejected rejects an unknown reason", () => {
+    const env = createEnvelope(
+      { kind: "command.rejected", command: "x", reason: "nope", message: "" },
+      { deviceId: "host" },
+    )
+    expect(parseWith(HostToRelayEnvelopeSchema, serialize(env)).ok).toBe(false)
+  })
+
+  test("host.state from an older host (no maxSessions) still parses", () => {
+    const env = createEnvelope(
+      {
+        kind: "host.state",
+        info: { deviceId: "d", name: "n", online: true, adapter: "mock", activeSessions: 2 },
+      },
+      { deviceId: "d" },
+    )
+    const parsed = parseWith(RelayToClientEnvelopeSchema, serialize(env))
+    expect(parsed.ok).toBe(true)
+  })
+
+  test("an unknown message kind is a handled parse error, not a throw", () => {
+    const raw = JSON.stringify({
+      protocolVersion: PROTOCOL_VERSION,
+      messageId: "m",
+      deviceId: "d",
+      timestamp: 1,
+      message: { kind: "something.new" },
+    })
+    expect(parseWith(RelayToClientEnvelopeSchema, raw).ok).toBe(false)
+  })
+})

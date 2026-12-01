@@ -9,7 +9,7 @@ import {
   serialize,
 } from "@openremote/protocol"
 import { handleCommand } from "./command-handler.js"
-import type { HostSessionManager } from "./host-session-manager.js"
+import { type HostSessionManager, SessionRejection } from "./host-session-manager.js"
 import { IdempotencyCache } from "./idempotency-cache.js"
 import { RunTracker } from "./run-tracker.js"
 import type { HostStore } from "./store.js"
@@ -28,6 +28,8 @@ export type RelayConnectionOptions = {
    * future AblyTransport slots in without touching this class.
    */
   createTransport?: (url: string) => Transport
+  /** Coalescing window for live session-list pushes (ms). Tests shorten it. */
+  snapshotDebounceMs?: number
 }
 
 /**
@@ -43,9 +45,17 @@ export class RelayConnection {
   private readonly runTracker = new RunTracker()
   private readonly idempotency = new IdempotencyCache()
   private readonly log: (msg: string) => void
+  private snapshotTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly unsubscribe: Array<() => void> = []
 
   constructor(private readonly opts: RelayConnectionOptions) {
     this.log = opts.log ?? (() => {})
+    // Push the session list (and host load) whenever a session starts, ends,
+    // or changes status, so every client's list stays live (#137).
+    this.unsubscribe.push(
+      opts.manager.onSessionsChanged(() => this.scheduleSnapshot()),
+      opts.manager.onSessionClosed((id) => this.runTracker.forget(id)),
+    )
     const url = `${this.opts.relayUrl.replace(/\/$/, "")}/host`
     this.transport = (opts.createTransport ?? ((u) => new WebSocketTransport({ url: u })))(url)
 
@@ -69,7 +79,19 @@ export class RelayConnection {
 
   stop(): void {
     this.closed = true
+    if (this.snapshotTimer) clearTimeout(this.snapshotTimer)
+    for (const off of this.unsubscribe) off()
     this.transport.close()
+  }
+
+  private scheduleSnapshot(): void {
+    if (this.closed || this.snapshotTimer) return
+    this.snapshotTimer = setTimeout(() => {
+      this.snapshotTimer = null
+      if (this.closed) return
+      this.send({ kind: "host.state", info: this.opts.hostInfo() })
+      void this.sendSnapshot()
+    }, this.opts.snapshotDebounceMs ?? 150)
   }
 
   private send(
@@ -137,11 +159,25 @@ export class RelayConnection {
       }
     } catch (err) {
       this.log(`command ${msg.command.type} failed: ${(err as Error).message}`)
+      // Host-authored refusals (limit, unknown session, unapproved project) go
+      // back to the client; anything else stays in the host log only.
+      if (err instanceof SessionRejection) {
+        const sessionId =
+          err.sessionId ?? ("sessionId" in msg.command ? msg.command.sessionId : undefined)
+        this.send({
+          kind: "command.rejected",
+          command: msg.command.type,
+          reason: err.reason,
+          message: err.message,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+        })
+      }
     }
   }
 
   /**
-   * Drain the adapter's event stream forever. Each incoming event is run through
+   * Drain the manager's multiplexed event stream (every session, every harness)
+   * forever. Each incoming event is run through
    * the RunTracker (which synthesizes run.started/run.completed/run.failed around
    * it — the session/run split, #9), then every resulting event is tagged with a
    * monotonically increasing per-session sequence number and its runId, and
@@ -152,9 +188,7 @@ export class RelayConnection {
     if (this.eventPumpStarted) return
     this.eventPumpStarted = true
     void (async () => {
-      const primary = this.opts.manager.primary()
-      if (!primary) return
-      for await (const { sessionId, event } of primary.events()) {
+      for await (const { sessionId, event } of this.opts.manager.events()) {
         if (this.closed) break
         for (const { event: outEvent, runId } of this.runTracker.annotate(sessionId, event)) {
           const sequence = this.opts.store.nextSequence(sessionId)

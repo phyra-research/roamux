@@ -17,11 +17,14 @@ export type HostConfig = {
   transport: TransportKind
   /** Ably API key (dev/self-host). Required when transport === "ably". */
   ablyApiKey: string | undefined
+  /** Max concurrently live agent sessions on this host (HOST_MAX_SESSIONS, #137). */
+  maxSessions: number
 }
 
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { BAKED_ABLY_KEY, BAKED_API_URL } from "./baked-config.js"
+import { DEFAULT_MAX_SESSIONS } from "./host-session-manager.js"
 
 function env(name: string): string | undefined {
   const v = process.env[name]
@@ -49,6 +52,12 @@ export function loadConfig(): HostConfig {
   if (transport === "ably" && !ablyApiKey) {
     throw new Error("TRANSPORT=ably requires ABLY_API_KEY (or a packaged build)")
   }
+  const maxSessions = Number(env("HOST_MAX_SESSIONS") ?? DEFAULT_MAX_SESSIONS)
+  if (!Number.isInteger(maxSessions) || maxSessions < 1) {
+    throw new Error(
+      `HOST_MAX_SESSIONS must be a positive integer, got "${env("HOST_MAX_SESSIONS")}"`,
+    )
+  }
   // Packaged binaries store state under ~/.roamux so they work from any cwd.
   const defaultDb = IS_PACKAGED ? join(homedir(), ".roamux", "host.sqlite") : ".roamux/host.sqlite"
   return {
@@ -63,5 +72,6 @@ export function loadConfig(): HostConfig {
     webUrl: env("WEB_URL") ?? BAKED_API_URL ?? "http://localhost:3000",
     transport,
     ablyApiKey,
+    maxSessions,
   }
 }
