@@ -747,6 +747,78 @@ describe("collaboration (#141)", () => {
     expect(client.events.some((e) => e.event.type === "comment.delivered")).toBe(true)
     await done()
   })
+
+  // ── #143 review: plan + diff, inline comment, request changes, approve ────
+  test("review: an inline diff comment with request-changes reaches the agent, which quotes it", async () => {
+    const { a, clients, done } = await collabRig("review-flow", 1)
+    const client = clients[0] as TestClient
+    const requests = () =>
+      client.events.flatMap((e) => (e.event.type === "permission.requested" ? [e.event] : []))
+
+    client.command({
+      type: "checkpoints.set",
+      sessionId: S,
+      checkpoints: { plan: true, fileWrite: false, command: false },
+    })
+    await client.waitForEvent((t) => t.includes("checkpoints.updated"))
+    client.command({ type: "prompt.send", sessionId: S, text: "clean up the auth module" })
+    await client.waitForEvent((t) => t.includes("permission.requested"))
+    const plan = requests()[0]
+    expect(plan?.action?.kind).toBe("plan")
+
+    // The review surface loads the session's diff; the host stamps revisions.
+    client.command({ type: "diff.request", sessionId: S })
+    await client.waitForEvent((t) => t.includes("diff.snapshot"))
+    const diff = client.events.find((e) => e.event.type === "diff.snapshot")?.event
+    const file =
+      diff?.type === "diff.snapshot" ? diff.files.find((f) => f.path === "src/auth.ts") : undefined
+    expect(file?.revision).toMatch(/^[0-9a-f]{16}$/)
+
+    client.command({
+      type: "review.submit",
+      sessionId: S,
+      viewerId: "laptop",
+      verdict: "request_changes",
+      permissionId: plan?.permissionId ?? "",
+      comments: [
+        {
+          anchor: {
+            kind: "diff_line",
+            path: "src/auth.ts",
+            line: 3,
+            side: "new",
+            revision: file?.revision ?? "",
+          },
+          text: "keep returning false until the real check lands",
+        },
+      ],
+    })
+    await client.waitForEvent((t) => t.includes("review.submitted"))
+    // One step: the plan was denied and the comment queued for the agent.
+    expect(client.events.find((e) => e.event.type === "permission.resolved")?.event).toMatchObject({
+      response: "deny",
+      reason: "user",
+    })
+    // The follow-up turn re-plans (checkpoint still on): approve it from the review.
+    await client.waitForEvent(() => requests().length >= 2)
+    expect(a.prompts).toHaveLength(2)
+    expect(a.prompts[1]?.text).toContain("on src/auth.ts:3 (new side)")
+    expect(a.prompts[1]?.text).toContain("> → +  return true")
+    client.command({
+      type: "review.submit",
+      sessionId: S,
+      viewerId: "laptop",
+      verdict: "approve",
+      permissionId: requests()[1]?.permissionId ?? "",
+      comments: [],
+    })
+    await client.waitForEvent((t) => t.filter((x) => x === "agent.completed").length >= 2, 8000)
+    const reply = client.events.filter((e) => e.event.type === "assistant.message").at(-1)?.event
+    expect(reply?.type === "assistant.message" && reply.text).toBe(
+      'Addressing your review comment on src/auth.ts:3: "keep returning false until the real check lands" — updating it now.',
+    )
+    await done()
+  })
 })
 
 describe("collaboration over an identified transport (#141)", () => {

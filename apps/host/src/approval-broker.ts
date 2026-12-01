@@ -156,6 +156,11 @@ export class ApprovalBroker {
     return n
   }
 
+  /** Is this approval still waiting for an answer on this session? */
+  isPending(sessionId: string, permissionId: string): boolean {
+    return this.pending.get(sessionId)?.has(permissionId) ?? false
+  }
+
   checkpointsFor(sessionId: string): CheckpointConfig {
     return this.checkpoints.get(sessionId) ?? DEFAULT_CHECKPOINTS
   }

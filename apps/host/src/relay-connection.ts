@@ -19,6 +19,8 @@ import {
   SessionRejection,
 } from "./host-session-manager.js"
 import { IdempotencyCache } from "./idempotency-cache.js"
+import { createRedactor } from "./redact.js"
+import { ReviewCoordinator } from "./review.js"
 import { RunTracker } from "./run-tracker.js"
 import type { HostStore } from "./store.js"
 
@@ -63,6 +65,7 @@ export class RelayConnection {
   private readonly log: (msg: string) => void
   readonly approvals: ApprovalBroker
   readonly collab: CollabHub
+  readonly review: ReviewCoordinator
   private snapshotTimer: ReturnType<typeof setTimeout> | null = null
   private readonly unsubscribe: Array<() => void> = []
 
@@ -75,8 +78,12 @@ export class RelayConnection {
         : approvalPolicyFor({ transport: "ws", relayUrl: opts.relayUrl }))
     // #141: presence + comments, authorized by the same policy as approvals
     // (today: the owner's own devices). The org model plugs in via `authorize`.
+    const redactor = createRedactor()
     this.collab = new CollabHub({
       policy,
+      redactor,
+      // #143: diff-line comments are checked against (and quote) the last diff served.
+      anchorContext: (sessionId, anchor) => this.review.contextFor(sessionId, anchor),
       emit: (sessionId, event) => this.forward(sessionId, event),
       isRunOpen: (sessionId) => this.runTracker.isOpen(sessionId),
       // Per-session harness (#137): the adapter that owns THIS session.
@@ -88,11 +95,18 @@ export class RelayConnection {
     })
     this.approvals = new ApprovalBroker({
       resolveAdapter: (sessionId) => this.opts.manager.sessionAdapter(sessionId),
+      redactor,
       emit: (sessionId, event) => this.forward(sessionId, event),
       policy,
       log: this.log,
       followUp: (sessionId) => this.collab.takeFollowUp(sessionId),
       ...(opts.approvalTimeoutMs !== undefined ? { defaultTimeoutMs: opts.approvalTimeoutMs } : {}),
+    })
+    this.review = new ReviewCoordinator({
+      collab: this.collab,
+      approvals: this.approvals,
+      redactor,
+      log: this.log,
     })
     // Push the session list (and host load) whenever a session starts, ends,
     // or changes status, so every client's list stays live (#137).
@@ -103,6 +117,7 @@ export class RelayConnection {
         // A closed session can't answer anything: settle its approvals now
         // rather than leave them pending until they time out.
         this.approvals.clearSession(id)
+        this.review.forget(id)
       }),
       opts.manager.onSessionEnded((ended) => this.send(sessionClosedMessage(ended))),
     )
@@ -206,6 +221,7 @@ export class RelayConnection {
       const replies = await handleCommand(this.opts.manager, msg.command, {
         approvals: this.approvals,
         collab: this.collab,
+        review: this.review,
         commandId: parsed.value.messageId,
         ...(meta?.senderId !== undefined ? { senderId: meta.senderId } : {}),
       })

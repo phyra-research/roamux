@@ -1,7 +1,8 @@
-import type { HostToRelay, RemoteCommand } from "@openremote/protocol"
+import type { ChangedFile, HostToRelay, RemoteCommand } from "@openremote/protocol"
 import type { ApprovalBroker } from "./approval-broker.js"
 import type { CollabHub } from "./collab-hub.js"
 import type { HostSessionManager } from "./host-session-manager.js"
+import type { ReviewCoordinator } from "./review.js"
 
 /**
  * Per-command context. Optional so existing callers keep working; without an
@@ -16,6 +17,11 @@ export type CommandContext = {
   collab?: CollabHub
   /** The command envelope's messageId (lets a sender dedupe its prompt echo). */
   commandId?: string
+  /**
+   * #143 review workflow. Without it the host serves diffs without revisions
+   * (so clients don't offer inline review) and ignores `review.submit`.
+   */
+  review?: ReviewCoordinator
 }
 
 /**
@@ -126,13 +132,19 @@ export async function handleCommand(
       // Worktree sessions (#138): the host diffs the session's own worktree
       // against its base commit — isolated from every other session.
       const wt = manager.worktreeDiff(command.sessionId)
+      // #143: stamp each file's revision (what review anchors pin to) and
+      // remember the diff so anchors can be checked + quoted later.
+      const served = (files: ChangedFile[]) =>
+        ctx.review ? ctx.review.rememberDiff(command.sessionId, files) : files
       if (wt) {
-        const { files, branch, base } = wt
+        const { branch, base } = wt
+        const files = served(wt.files)
         return [{ kind: "event", event: { type: "diff.snapshot", files, branch, base } }]
       }
       try {
         const snapshot = await adapter.requestDiff(command.sessionId)
-        return [{ kind: "event", event: { type: "diff.snapshot", files: snapshot.files } }]
+        const files = served(snapshot.files)
+        return [{ kind: "event", event: { type: "diff.snapshot", files } }]
       } catch (err) {
         return [
           {
@@ -164,9 +176,15 @@ export async function handleCommand(
       return replies.map((event) => ({ kind: "event", event }) as const)
     }
 
-    case "review.submit":
-      // #143: handled by the review coordinator (wired below once it exists).
-      return []
+    case "review.submit": {
+      // Unknown session → SessionRejection, like every session command.
+      await manager.adapterForSession(command.sessionId)
+      // Authorized, capped and applied atomically inside the coordinator; an
+      // older host (no coordinator) drops it and the UI never offers it there.
+      if (!ctx.review || !ctx.commandId) return []
+      const events = await ctx.review.submit(command, ctx.senderId, ctx.commandId)
+      return events.map((event) => ({ kind: "event", event }) as const)
+    }
 
     case "projects.list": {
       const capabilities = await manager.capabilities()
