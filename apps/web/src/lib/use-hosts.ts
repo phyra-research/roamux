@@ -10,6 +10,8 @@ export type ApiHost = {
   status: "online" | "offline" | "degraded"
   lastSeenAt: string | null
   revokedAt: string | null
+  /** Free-form jsonb; read provisioned-host info via `provisionedInfo()`. */
+  capabilities?: unknown
 }
 
 type State = { hosts: ApiHost[]; loading: boolean; error: string | null; signedIn: boolean }

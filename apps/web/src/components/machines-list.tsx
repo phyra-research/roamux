@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Card } from "@/components/ui/card"
 import { ErrorCard } from "@/components/ui/error-card"
 import { Skeleton } from "@/components/ui/skeleton"
+import { provisionedInfo } from "@/lib/provisioned"
 import { type ApiHost, useHosts } from "@/lib/use-hosts"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
@@ -109,6 +110,7 @@ function HostRow({
   const [editing, setEditing] = useState(false)
   const online = host.status === "online"
   const router = useRouter()
+  const cloud = provisionedInfo(host.capabilities)
 
   // Commit a rename: trim, skip no-ops and empties, then hand off to the parent.
   const commitRename = (raw: string) => {
@@ -151,7 +153,13 @@ function HostRow({
                 {host.platform ? (
                   <span className="text-caption text-text-muted">· {host.platform}</span>
                 ) : null}
+                {cloud ? <CloudPill label={cloud.label} /> : null}
               </div>
+              {cloud?.trustTier === "third-party-sandbox" ? (
+                <div className="mt-1 text-caption text-text-muted">
+                  Third-party sandbox: your repo and model key are used on {cloud.label}'s machines.
+                </div>
+              ) : null}
             </Link>
           )}
           {confirming ? (
@@ -202,6 +210,15 @@ function HostRow({
         ) : null}
       </Card>
     </li>
+  )
+}
+
+/** Marks a provisioned (cloud) host, so it's never mistaken for your laptop (#139). */
+function CloudPill({ label }: { label: string }) {
+  return (
+    <span className="inline-flex items-center rounded-full border border-paper-line px-2 py-0.5 text-caption font-medium text-text">
+      ☁ Cloud · {label}
+    </span>
   )
 }
 
