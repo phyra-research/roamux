@@ -8,6 +8,9 @@ out/
 # CLI binaries — published as GitHub Release assets, never committed (see #44)
 apps/web/public/cli/
 
+# Desktop app packaging output (roamux.app / zips) — never committed
+apps/desktop/out/
+
 # local runtime state
 *.sqlite
 *.sqlite-*
