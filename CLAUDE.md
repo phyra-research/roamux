@@ -11,7 +11,8 @@ touch code. If you are an agent, treat this as a hard constraint, not advice.
 > **Status (keep this current):** roamux is **deployed and live** — a
 > multi-host beta at `https://remote.phyra.ai`. Phases P0–P3 have
 > shipped (foundations, Ably transport, accounts+multi-host, agent beta) plus a
-> downloadable CLI. Remaining work is tracked as GitHub issues **#44–#55**
+> downloadable CLI and an unsigned macOS desktop app (`apps/desktop`, local
+> builds only). Remaining work is tracked as GitHub issues **#44–#55**
 > (hardening, Phase-4 polish, post-beta). Do not treat this as an unbuilt V0.
 
 ---
@@ -151,6 +152,8 @@ apps/
   relay/   local-dev WebSocket router (Bun.serve). NOT used in prod (Ably replaces it).
   web/     Next.js — mobile-first control UI + the API (app/api/*: hosts, device-auth,
            ably token minting, heartbeat) + Supabase auth. Deploys to Vercel.
+  desktop/ Electron shell that loads the web origin (same UI, no fork, no bundled
+           server/secrets). `bun run dev:desktop` / `bun run build:desktop` (macOS).
 packages/
   protocol/        Zod envelopes, commands/events, Transport (WS + Ably), channels.
   agent-adapters/  HarnessAdapter interface + MockAgentAdapter + OpenCodeAdapter.

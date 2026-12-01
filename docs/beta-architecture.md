@@ -338,6 +338,14 @@ state; the cloud session is authoritative for delivery/history.
 3. **Ably credential policy (must-have):** never embed an Ably API key in a
    browser or the host binary. The API signs short-lived JWTs scoping channel
    capabilities to the minimum the user/host needs.
+4. **Client surfaces (web, phone PWA, desktop):** all three are the same Next.js
+   UI served from the web origin. The desktop app (`apps/desktop`, #142) is a
+   thin Electron shell that loads that origin. It bundles no server and no
+   secrets, and it uses the browser's auth (GitHub OAuth in-window → Supabase
+   cookie on the app origin) and the same `/api/ably/token` path. So the
+   protocol, scoping, and §13 controls apply to it unchanged. The shell adds
+   its own CSP, a navigation allowlist, and a sandbox
+   (see `apps/desktop/README.md`).
 
 ---
 

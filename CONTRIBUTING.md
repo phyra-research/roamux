@@ -102,6 +102,19 @@ GitHub sign-in. Hit the API directly too: `GET /api/health`, `GET /api/hosts`,
 > The prod stack (Vercel + Supabase Cloud + Ably) and how to deploy is in
 > [`DEPLOY.md`](DEPLOY.md).
 
+### Desktop app
+
+The desktop app is the same web UI in a hardened Electron window. Bring up
+Level A/C, then:
+
+```sh
+bun run dev:desktop     # window on http://localhost:3000
+bun run build:desktop   # macOS: apps/desktop/out/roamux-darwin-<arch>/roamux.app
+```
+
+Details, the security model, and follow-ups are in
+[`apps/desktop/README.md`](apps/desktop/README.md).
+
 To keep a host online across terminal-close / logout / reboot, install it as a
 background service: `roamux service install` (see [`docs/service.md`](docs/service.md)).
 
@@ -137,6 +150,7 @@ deploy gate). A change isn't done until:
 apps/host    the daemon + `roamux` CLI (login/host). Runs on the user's machine.
 apps/relay   local-dev WebSocket router. NOT used in prod (Ably replaces it).
 apps/web     Next.js UI + API (app/api/*) + Supabase auth. Deploys to Vercel.
+apps/desktop Electron shell that loads the web UI (no fork, no bundled server).
 packages/protocol        Zod envelopes, commands/events, Transport (WS + Ably), channels.
 packages/agent-adapters  HarnessAdapter + MockAgentAdapter + OpenCodeAdapter.
 packages/db              Postgres schema, migration runner, typed repos.

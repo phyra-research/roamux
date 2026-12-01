@@ -74,7 +74,8 @@ AGENT_ADAPTER=claude-code roamux host      # or opencode | codex
 ```
 
 Then open **[the web app](https://remote.phyra.ai)** on your phone
-or browser, sign in, pick your machine → **New Session** → choose the project +
+or browser (or the [desktop app](apps/desktop/README.md), which runs the same UI),
+sign in, pick your machine → **New Session** → choose the project +
 agent + a task → **Start**, and watch it run.
 
 > A host serves **one** agent — whichever `AGENT_ADAPTER` you launched it with.
@@ -220,6 +221,7 @@ apps/
            owns sessions. Compiles to a single binary.
   relay/   local-dev WebSocket router (not used in production — Ably replaces it).
   web/     Next.js — the mobile-first control UI + API + auth. Deploys to Vercel.
+  desktop/ Electron shell running the same web UI as a native desktop app.
 packages/
   protocol/        Zod envelopes, commands/events, the Transport interface, channels.
   agent-adapters/  HarnessAdapter + OpenCode / Claude Code / Codex + a mock for tests.
