@@ -150,16 +150,21 @@ describe("HostSessionManager — parallel sessions (#137)", () => {
     await h.done()
   })
 
-  test("adopted sessions (e.g. a harness's existing ones) count toward the limit", async () => {
+  test("adopted sessions (e.g. OpenCode's history) are listed but don't take a slot", async () => {
     const store = new HostStore(":memory:")
     store.approveProject({ id: "proj_demo", label: "demo", absPath: "/tmp/demo" })
     const adapter = new MockAgentAdapter({ seedSession: true, stepMs: 5 })
     const manager = new HostSessionManager(store, { maxSessions: 1 })
     manager.register(adapter)
     expect((await manager.listSessions()).map((s) => s.id)).toEqual(["mock-session-1"])
+    expect(manager.activeCount).toBe(0)
+    await manager.createSession({ projectId: "proj_demo", harnessType: "mock" })
+    expect(manager.activeCount).toBe(1)
     await expect(
       manager.createSession({ projectId: "proj_demo", harnessType: "mock" }),
     ).rejects.toMatchObject({ reason: "limit" })
+    // The adopted session is still controllable.
+    await handleCommand(manager, { type: "session.abort", sessionId: "mock-session-1" })
     await manager.shutdown()
     store.close()
   })

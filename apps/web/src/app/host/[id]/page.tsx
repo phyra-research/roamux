@@ -63,8 +63,10 @@ export default function HostPage() {
 
   const sessions = state.sessions
   // Live load from the host itself (#137). Over an account channel there is
-  // exactly one host in relay state; older hosts don't report a max.
-  const maxSessions = state.hosts.length === 1 ? state.hosts[0]?.maxSessions : undefined
+  // exactly one host in relay state; older hosts don't report a max. The cap
+  // counts sessions the host started (not ones it adopted, e.g. OpenCode history).
+  const hostInfo = state.hosts.length === 1 ? state.hosts[0] : undefined
+  const maxSessions = hostInfo?.maxSessions
 
   return (
     <>
@@ -94,8 +96,9 @@ export default function HostPage() {
             Sessions
             {sessions.length > 0 ? (
               <span className="ml-2 font-normal normal-case tracking-normal">
-                {sessions.length}
-                {maxSessions ? ` / ${maxSessions}` : ""} live
+                {maxSessions && hostInfo
+                  ? `${hostInfo.activeSessions} / ${maxSessions} running`
+                  : `${sessions.length} live`}
               </span>
             ) : null}
           </h2>

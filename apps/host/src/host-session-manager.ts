@@ -38,14 +38,21 @@ export const DEFAULT_MAX_QUEUED_EVENTS_PER_SESSION = 1000
  * OpenCode, doesn't get them re-adopted). Bounded so it can't grow forever. */
 const MAX_REMEMBERED_CLOSED = 1000
 
-type Managed = { session: AgentSession; adapter: HarnessAdapter }
+/**
+ * `started`: created by this daemon (counts toward `maxSessions`). Adopted
+ * sessions — ones a harness already knew about, e.g. OpenCode's history — are
+ * listed and controllable but don't take a slot; otherwise a long OpenCode
+ * history would block every new session.
+ */
+type Managed = { session: AgentSession; adapter: HarnessAdapter; started: boolean }
 
 /**
  * HostSessionManager — owns every daemon-side session on this host (Beta §6, #137).
  *
  * - **Guardrail:** `createSession` only launches an INSTALLED harness on an
  *   APPROVED project (clients send a projectId, never a path — Beta §13.2), and
- *   only while under `maxSessions`.
+ *   only while under `maxSessions` (sessions this daemon started; adopted
+ *   ones don't count).
  * - **Ownership:** each live session is tracked with the adapter that runs it,
  *   so commands route to *that* session's harness (no "primary adapter").
  *   Commands for a session this host doesn't own are rejected before any
@@ -100,9 +107,11 @@ export class HostSessionManager {
     return this.adapters.get(harnessType)
   }
 
-  /** Live sessions this host currently owns. */
+  /** Sessions this daemon started and hasn't closed — what `maxSessions` caps. */
   get activeCount(): number {
-    return this.sessions.size
+    let n = 0
+    for (const m of this.sessions.values()) if (m.started) n++
+    return n
   }
 
   /** Fires when the session set or any session's status changes. */
@@ -185,8 +194,7 @@ export class HostSessionManager {
       )
     }
 
-    await this.adoptFromAdapters()
-    if (this.sessions.size >= this.maxSessions) {
+    if (this.activeCount >= this.maxSessions) {
       throw new SessionRejection(
         "limit",
         `this host is at its limit of ${this.maxSessions} concurrent sessions — end one first`,
@@ -194,7 +202,7 @@ export class HostSessionManager {
     }
 
     const session = await adapter.createSession(absPath)
-    this.track(session, adapter)
+    this.track(session, adapter, true)
     if (input.initialPrompt && input.initialPrompt.trim().length > 0) {
       await adapter.sendPrompt(session.id, input.initialPrompt)
     }
@@ -260,9 +268,17 @@ export class HostSessionManager {
 
   // ── internals ──────────────────────────────────────────────────────────────
 
-  private track(session: AgentSession, adapter: HarnessAdapter): void {
-    if (this.sessions.has(session.id)) return
-    this.sessions.set(session.id, { session: { ...session }, adapter })
+  private track(session: AgentSession, adapter: HarnessAdapter, started = false): void {
+    const existing = this.sessions.get(session.id)
+    if (existing) {
+      // A create can race the adapter's own listing; the create wins.
+      if (started && !existing.started) {
+        existing.started = true
+        this.emitChanged()
+      }
+      return
+    }
+    this.sessions.set(session.id, { session: { ...session }, adapter, started })
     this.emitChanged()
   }
 

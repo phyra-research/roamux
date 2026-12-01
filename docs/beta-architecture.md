@@ -268,8 +268,10 @@ A host runs **N sessions at once**. `HostSessionManager` owns the set:
   the others, and each session's events keep their order. The relay pump then adds
   run ids and **per-session** `sequence` numbers (1, 2, 3, … with no gaps per session),
   even though all sessions share one control channel.
-- **Limits.** `HOST_MAX_SESSIONS` (default 8) caps how many sessions can be live at
-  once, adopted ones included. A `session.create` over the cap is refused with
+- **Limits.** `HOST_MAX_SESSIONS` (default 8) caps how many sessions *this daemon
+  started* can be live at once. Adopted sessions, such as an OpenCode history, are
+  listed and controllable but don't take a slot, so a long history never blocks new
+  work. A `session.create` over the cap is refused with
   `command.rejected { reason: "limit" }`. Each session's event queue is capped by
   `maxQueuedEventsPerSession` (default 1000, oldest dropped and counted), and all of a
   session's state is deleted when it ends.
