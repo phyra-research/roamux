@@ -164,6 +164,10 @@ export async function handleCommand(
       return replies.map((event) => ({ kind: "event", event }) as const)
     }
 
+    case "review.submit":
+      // #143: handled by the review coordinator (wired below once it exists).
+      return []
+
     case "projects.list": {
       const capabilities = await manager.capabilities()
       return [{ kind: "projects.snapshot", capabilities }]

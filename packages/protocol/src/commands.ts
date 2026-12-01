@@ -7,6 +7,12 @@ import {
   ViewerIdSchema,
   ViewerLabelSchema,
 } from "./collab.js"
+import {
+  MAX_REVIEW_COMMENTS,
+  ReviewCommentSchema,
+  ReviewVerdictSchema,
+  checkReview,
+} from "./review.js"
 
 /**
  * RemoteCommand — the *only* things a remote client is allowed to ask a host to
@@ -116,6 +122,21 @@ export const RemoteCommandSchema = z
       type: z.literal("comments.list"),
       sessionId: z.string(),
     }),
+    z.object({
+      // #143: a review in one step — inline comments (queued for the agent
+      // through #141's comment queue) plus a verdict on a pending #140
+      // approval. `request_changes` = deny + the comments as feedback; without
+      // a permissionId it just sends the comments as the agent's next turn.
+      // An older host drops this variant whole (nothing half-applied).
+      type: z.literal("review.submit"),
+      sessionId: z.string(),
+      viewerId: ViewerIdSchema,
+      verdict: ReviewVerdictSchema,
+      permissionId: z.string().min(1).max(200).optional(),
+      comments: z.array(ReviewCommentSchema).max(MAX_REVIEW_COMMENTS).default([]),
+      summary: CommentTextSchema.optional(),
+      label: ViewerLabelSchema.optional(),
+    }),
   ])
   .superRefine((cmd, ctx) => {
     if (
@@ -128,6 +149,11 @@ export const RemoteCommandSchema = z
         path: ["feedback"],
         message: 'feedback is only valid with response "deny"',
       })
+    }
+    if (cmd.type === "review.submit") {
+      checkReview(cmd, (path, message) =>
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message }),
+      )
     }
   })
 

@@ -42,7 +42,44 @@ export const ViewerLabelSchema = z.string().trim().min(1).max(MAX_LABEL_CHARS)
 export const PresenceStateSchema = z.enum(["viewing", "steering"])
 export type PresenceState = z.infer<typeof PresenceStateSchema>
 
-/** What a comment is about: the session as a whole, or one step of a plan approval. */
+/**
+ * A repo-relative path as it appears in a diff. Never absolute and never
+ * climbing out of the repo: a client can't use an anchor to name a host path.
+ */
+export const RepoPathSchema = z
+  .string()
+  .min(1)
+  .max(1_000)
+  .refine(
+    (p) =>
+      !/^[/\\]/.test(p) &&
+      !/^[A-Za-z]:/.test(p) &&
+      !p.includes("\0") &&
+      !p.split(/[/\\]/).includes(".."),
+    { message: "path must be repo-relative" },
+  )
+
+/**
+ * #143: one line of a session's diff. `side` picks the old (base) or new line
+ * number in the unified diff; `revision` is the host-stamped
+ * `ChangedFile.revision` the comment was written against, so a later diff
+ * with a different revision marks the anchor stale. `base` is the worktree
+ * base label (#138), when the diff has one.
+ */
+export const DiffLineAnchorSchema = z.object({
+  kind: z.literal("diff_line"),
+  path: RepoPathSchema,
+  line: z.number().int().min(1).max(1_000_000),
+  side: z.enum(["old", "new"]),
+  revision: z.string().min(1).max(64),
+  base: z.string().max(200).optional(),
+})
+export type DiffLineAnchor = z.infer<typeof DiffLineAnchorSchema>
+
+/**
+ * What a comment is about: the session as a whole, one step of a plan
+ * approval, or (#143) one line of the session's diff.
+ */
 export const CommentAnchorSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("session") }),
   z.object({
@@ -50,6 +87,7 @@ export const CommentAnchorSchema = z.discriminatedUnion("kind", [
     permissionId: z.string().min(1).max(200),
     stepIndex: z.number().int().nonnegative().max(1_000),
   }),
+  DiffLineAnchorSchema,
 ])
 export type CommentAnchor = z.infer<typeof CommentAnchorSchema>
 
