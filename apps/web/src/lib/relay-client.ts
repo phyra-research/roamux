@@ -22,6 +22,7 @@ import type {
   PendingCommand,
   PendingCommandKind,
   PendingPermission,
+  SessionCheckpoints,
   TimelineEntry,
 } from "./types"
 
@@ -50,6 +51,8 @@ export type RelayState = {
   streaming: Record<string, string>
   /** sessionId → pending permission (if any) */
   permissions: Record<string, PendingPermission>
+  /** sessionId → checkpoint config reported by the host (#140) */
+  checkpoints: Record<string, SessionCheckpoints>
   /** sessionId → latest diff snapshot (from diff.request) */
   diffs: Record<string, DiffView>
   /** Host capabilities for the New Session picker (approved projects + harnesses). */
@@ -66,6 +69,7 @@ const EMPTY: RelayState = {
   timelines: {},
   streaming: {},
   permissions: {},
+  checkpoints: {},
   diffs: {},
   capabilities: null,
   pendingCommands: {},
@@ -167,6 +171,7 @@ export class RelayClient {
       timelines: {},
       streaming: {},
       permissions: {},
+      checkpoints: {},
       diffs: {},
     })
     this.connect()
@@ -412,6 +417,18 @@ export class RelayClient {
 
     // diff.snapshot is a request/response payload, not timeline activity — stash
     // it by session for <DiffView> and stop.
+    if (event.type === "checkpoints.updated") {
+      // Host state for the Checkpoints control, not a timeline line.
+      this.confirmPending(sessionId, "checkpoints")
+      this.set({
+        checkpoints: {
+          ...this.state.checkpoints,
+          [sessionId]: { checkpoints: event.checkpoints, supported: event.supported },
+        },
+      })
+      return
+    }
+
     if (event.type === "diff.snapshot") {
       this.set({
         diffs: {
@@ -461,6 +478,9 @@ export class RelayClient {
         permissionId: event.permissionId,
         description: event.description,
         tool: event.tool,
+        action: event.action,
+        checkpoint: event.checkpoint,
+        expiresAt: event.expiresAt,
       }
     }
     if (event.type === "permission.resolved") {
