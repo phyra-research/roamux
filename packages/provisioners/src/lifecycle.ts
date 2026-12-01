@@ -38,6 +38,12 @@ export type LifecycleOptions = {
   /** How long to wait for the daemon to report online. */
   onlineTimeoutMs?: number
   pollMs?: number
+  /**
+   * Called as soon as the credential exists, BEFORE any machine is created.
+   * The CLI persists a record here, so a crash mid-provision still leaves
+   * something `roamux cloud cleanup` can find and tear down.
+   */
+  onCredential?: (cred: HostCredential) => void | Promise<void>
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
@@ -76,6 +82,7 @@ export async function provisionHost(
   let host: ProvisionedHost | undefined
   let step: ProvisionError["step"] = "image"
   try {
+    await args.onCredential?.(cred)
     spec = ProvisionSpecSchema.parse({ ...args.spec, hostId: cred.hostId, userId: cred.userId })
     log(`provisioning ${spec.name} on ${provisioner.displayName} (host ${cred.hostId})`)
     host = await provisioner.create(spec, cred)

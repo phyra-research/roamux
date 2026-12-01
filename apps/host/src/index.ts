@@ -16,6 +16,7 @@ import {
   pairingChannel,
 } from "@openremote/protocol"
 import { nodeRealtimeCtor } from "@openremote/protocol/ably-node"
+import { cloudCommand } from "./cloud.js"
 import { type HostConfig, loadConfig } from "./config.js"
 import { HostSessionManager } from "./host-session-manager.js"
 import { hostTokenAuthCallback } from "./host-token.js"
@@ -333,6 +334,7 @@ function printHelp(): void {
     roamux login              Link this machine to your roamux account
     roamux host               Start the host daemon (run your agents)
     roamux service <cmd>      Run the host as a background service (install/uninstall/status)
+    roamux cloud <cmd>        Provision a host on a cloud sandbox (up/ls/down/cleanup)
     roamux help               Show this help
     roamux version            Show the version
 
@@ -369,6 +371,8 @@ async function dispatch(): Promise<void> {
       return main()
     case "service":
       return void serviceCommand(process.argv[3])
+    case "cloud":
+      return cloudCommand(process.argv.slice(3))
     default:
       console.error(`unknown command: ${command}\n`)
       printHelp()

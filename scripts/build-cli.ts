@@ -64,4 +64,33 @@ for (const { target, out } of TARGETS) {
   console.log("ok")
 }
 
+// The CLOUD daemon (#139): same CLI, but with NO Ably key baked in. It runs
+// on third-party sandboxes and authenticates with ABLY_AUTH=host-token, so a
+// copy of this binary can't reach any channel but its own host's. Published
+// as the release asset bootstrap downloads (DEFAULT_CLOUD_DAEMON_URL).
+{
+  const out = "roamux-cloud-linux-x64"
+  process.stdout.write(`▶ building ${out} (bun-linux-x64, no Ably key) … `)
+  const proc = Bun.spawnSync([
+    "bun",
+    "build",
+    ENTRY,
+    "--compile",
+    "--target",
+    "bun-linux-x64",
+    "--define",
+    `__OPENREMOTE_API_URL__=${JSON.stringify(API_URL)}`,
+    "--define",
+    `__OPENREMOTE_ABLY_KEY__=""`,
+    "--outfile",
+    join(OUT_DIR, out),
+  ])
+  if (proc.exitCode !== 0) {
+    console.log("FAILED")
+    console.error(new TextDecoder().decode(proc.stderr))
+    process.exit(1)
+  }
+  console.log("ok")
+}
+
 console.log(`\n✓ Binaries in ${OUT_DIR}`)
