@@ -131,27 +131,28 @@ export class CollabHub {
   }
 
   /**
-   * A prompt was accepted on a session: tell the other viewers who steered.
-   * Returns the echo event (redacted + capped) or null if the sender isn't a
-   * collaborator.
+   * A prompt is about to go to the agent: tell the session's viewers who
+   * steered (redacted + capped), sequenced BEFORE the agent's output. Returns
+   * false (and emits nothing) if the sender isn't a collaborator.
    */
   echoPrompt(
     sessionId: string,
     text: string,
     senderId: string | undefined,
     commandId: string,
-  ): AgentEvent | null {
-    if (this.disposed || !this.authorize(sessionId, senderId).ok) return null
+  ): boolean {
+    if (this.disposed || !this.authorize(sessionId, senderId).ok) return false
     const userId = userIdFor(this.opts.policy, senderId)
     const redacted = this.redactor.text(text)
     const truncated = redacted.length > MAX_ECHO_CHARS
-    return {
+    this.opts.emit(sessionId, {
       type: "prompt.echo",
       commandId,
       author: { userId, label: this.labelFor(sessionId, userId) },
       text: truncated ? redacted.slice(0, MAX_ECHO_CHARS) : redacted,
       ...(truncated ? { truncated: true } : {}),
-    }
+    })
+    return true
   }
 
   /**

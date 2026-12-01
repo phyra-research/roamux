@@ -38,14 +38,20 @@ function deviceHint(): string {
   return "browser"
 }
 
+/** "dev · Mac" → "Mac" (labels are `${name} · ${device}`; anything else is shown as-is). */
+function devicePart(label: string): string {
+  return label.split(" · ").pop() || label
+}
+
 /** Today's scoping: every viewer of a session is the signed-in user. */
 export function singleUserMembers(email: string | null): SessionMembersProvider {
   const name = email?.split("@")[0] || "you"
   return {
     selfLabel: () => `${name} · ${deviceHint()}`,
+    // Everyone is you here, so show just the device part of the label.
     describeViewer: (m, myViewerId) =>
-      m.viewerId === myViewerId ? "You (this tab)" : `You · ${m.label}`,
-    describeAuthor: (a) => `You · ${a.label}`,
+      m.viewerId === myViewerId ? "You (this tab)" : `You · ${devicePart(m.label)}`,
+    describeAuthor: (a) => `You · ${devicePart(a.label)}`,
     canComment: () => true,
     canSteer: () => true,
     canApprove: () => true,

@@ -38,13 +38,13 @@ export async function handleCommand(
 
   switch (command.type) {
     case "prompt.send": {
+      // #141: let the session's other viewers see who steered (redacted),
+      // ordered before the agent's output.
+      if (ctx.collab && ctx.commandId) {
+        ctx.collab.echoPrompt(command.sessionId, command.text, ctx.senderId, ctx.commandId)
+      }
       await adapter?.sendPrompt(command.sessionId, command.text)
-      // #141: let the session's other viewers see who steered (redacted).
-      const echo =
-        ctx.collab && ctx.commandId
-          ? ctx.collab.echoPrompt(command.sessionId, command.text, ctx.senderId, ctx.commandId)
-          : null
-      return echo ? [{ kind: "event", event: echo }] : []
+      return []
     }
 
     case "session.abort": {

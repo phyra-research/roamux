@@ -184,7 +184,7 @@ describe("CollabHub — authorization (§3)", () => {
     expect(hub.handle(presence("tabX"), "client:u2")).toEqual([])
     expect(hub.handle(comment("hi"), "client:u2")).toEqual([])
     expect(hub.handle({ type: "comments.list", sessionId: "s1" }, "client:u2")).toEqual([])
-    expect(hub.echoPrompt("s1", "go", "client:u2", "m1")).toBeNull()
+    expect(hub.echoPrompt("s1", "go", "client:u2", "m1")).toBe(false)
     expect(emitted).toEqual([])
   })
 
@@ -318,9 +318,10 @@ describe("CollabHub — comment → agent", () => {
     expect(adapter.prompts[0]?.text).toContain("on step 3 of the proposed plan")
   })
 
-  test("prompt echo is redacted and attributed", () => {
-    const { hub } = setup()
-    const echo = hub.echoPrompt("s1", "deploy with host-secret-value", ME, "m1")
+  test("prompt echo is redacted, attributed and broadcast", () => {
+    const { hub, events } = setup()
+    expect(hub.echoPrompt("s1", "deploy with host-secret-value", ME, "m1")).toBe(true)
+    const echo = events("prompt.echo")[0]
     expect(echo?.type === "prompt.echo" && echo.text).toBe(`deploy with ${REDACTED}`)
     expect(echo?.type === "prompt.echo" && echo.author.userId).toBe("u1")
   })
