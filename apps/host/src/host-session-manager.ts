@@ -1,6 +1,13 @@
 import type { HarnessAdapter, SessionEvent } from "@openremote/agent-adapters"
 import type { AgentEvent, AgentSession, HostCapabilities } from "@openremote/protocol"
 import type { HostStore } from "./store.js"
+import { WorktreeError, type WorktreeManager, type WorktreeOutcome } from "./worktrees.js"
+
+/** What happened when a session ended (sent to clients as `session.closed`). */
+export type SessionEnded = {
+  sessionId: string
+  worktree?: WorktreeOutcome
+}
 
 /** Why the manager refused a request — mirrors `command.rejected.reason`. */
 export type RejectionReason = "limit" | "unknown_session" | "invalid"
@@ -29,6 +36,8 @@ export type HostSessionManagerOptions = {
    * session floods faster than the transport drains; the oldest are dropped.
    */
   maxQueuedEventsPerSession?: number
+  /** Enables per-session git worktrees (#138). Without it, `worktree: true` is refused. */
+  worktrees?: WorktreeManager
   log?: (msg: string) => void
 }
 
@@ -69,6 +78,9 @@ export class HostSessionManager {
   readonly maxSessions: number
   private readonly maxQueued: number
   private readonly log: (msg: string) => void
+  private readonly worktrees: WorktreeManager | undefined
+  /** Creates in flight: they hold a slot so concurrent creates can't overshoot the limit. */
+  private pending = 0
 
   private readonly adapters = new Map<string, HarnessAdapter>()
   private readonly sessions = new Map<string, Managed>()
@@ -87,6 +99,7 @@ export class HostSessionManager {
 
   private readonly changeListeners = new Set<() => void>()
   private readonly closeListeners = new Set<(sessionId: string) => void>()
+  private readonly endedListeners = new Set<(ended: SessionEnded) => void>()
 
   constructor(
     private readonly store: HostStore,
@@ -95,6 +108,7 @@ export class HostSessionManager {
     this.maxSessions = opts.maxSessions ?? DEFAULT_MAX_SESSIONS
     this.maxQueued = opts.maxQueuedEventsPerSession ?? DEFAULT_MAX_QUEUED_EVENTS_PER_SESSION
     this.log = opts.log ?? (() => {})
+    this.worktrees = opts.worktrees
   }
 
   /** Register a harness adapter under its id (e.g. "opencode"). */
@@ -126,15 +140,36 @@ export class HostSessionManager {
     return () => this.closeListeners.delete(fn)
   }
 
+  /**
+   * Fires after a session ended and its worktree (if any) was handled — after
+   * `onSessionClosed`, once the harness has let go of the folder.
+   */
+  onSessionEnded(fn: (ended: SessionEnded) => void): () => void {
+    this.endedListeners.add(fn)
+    return () => this.endedListeners.delete(fn)
+  }
+
   /** All live sessions across all registered harnesses. */
   async listSessions(): Promise<AgentSession[]> {
     await this.adoptFromAdapters()
-    return [...this.sessions.values()].map((m) => ({ ...m.session }))
+    return [...this.sessions.values()].map((m) => this.view(m.session))
+  }
+
+  /** The session's worktree diff (#138), or undefined if it has no worktree. */
+  worktreeDiff(sessionId: string) {
+    return this.worktrees?.diff(sessionId)
   }
 
   /** Approved projects + installed harnesses, for `projects.snapshot`. */
   async capabilities(): Promise<HostCapabilities> {
-    const projects = this.store.listApprovedProjects().map((p) => ({ id: p.id, label: p.label }))
+    const projects: HostCapabilities["projects"] = []
+    for (const p of this.store.listApprovedProjects()) {
+      projects.push({
+        id: p.id,
+        label: p.label,
+        ...(this.worktrees ? { worktrees: await this.worktrees.supports(p.absPath) } : {}),
+      })
+    }
     const harnesses: HostCapabilities["harnesses"] = []
     for (const adapter of this.adapters.values()) {
       if (await adapter.isInstalled()) {
@@ -175,6 +210,7 @@ export class HostSessionManager {
     projectId: string
     harnessType: string
     initialPrompt?: string
+    worktree?: boolean
   }): Promise<AgentSession> {
     const adapter = this.adapters.get(input.harnessType)
     if (!adapter) {
@@ -194,26 +230,57 @@ export class HostSessionManager {
       )
     }
 
-    if (this.activeCount >= this.maxSessions) {
+    if (input.worktree && !this.worktrees) {
+      throw new SessionRejection("invalid", "this host does not have worktrees enabled")
+    }
+
+    if (this.activeCount + this.pending >= this.maxSessions) {
       throw new SessionRejection(
         "limit",
         `this host is at its limit of ${this.maxSessions} concurrent sessions — end one first`,
       )
     }
 
-    const session = await adapter.createSession(absPath)
-    this.track(session, adapter, true)
+    // Hold a slot across the awaits below (worktree add, harness start).
+    this.pending++
+    let session: AgentSession
+    try {
+      let cwd = absPath
+      let worktreeKey: string | undefined
+      if (input.worktree && this.worktrees) {
+        try {
+          const wt = await this.worktrees.create(input.projectId, absPath)
+          cwd = wt.cwd
+          worktreeKey = wt.record.key
+        } catch (err) {
+          // Only host-authored messages reach the client; git's stderr may hold paths.
+          if (err instanceof WorktreeError) throw new SessionRejection("invalid", err.message)
+          this.log(`worktree create failed: ${(err as Error).message}`)
+          throw new SessionRejection("invalid", "could not create a worktree for this project")
+        }
+      }
+      try {
+        session = await adapter.createSession(cwd)
+      } catch (err) {
+        if (worktreeKey) await this.worktrees?.discard(worktreeKey).catch(() => {})
+        throw err
+      }
+      if (worktreeKey) this.worktrees?.bind(worktreeKey, session.id)
+      this.track(session, adapter, true)
+    } finally {
+      this.pending--
+    }
     if (input.initialPrompt && input.initialPrompt.trim().length > 0) {
       await adapter.sendPrompt(session.id, input.initialPrompt)
     }
-    return { ...session }
+    return this.view(session)
   }
 
   /**
    * End one session: kill its subprocess (via the harness), drop its queued
    * events and state, free its slot. Other sessions are untouched.
    */
-  async closeSession(sessionId: string): Promise<void> {
+  async closeSession(sessionId: string): Promise<SessionEnded> {
     const adapter = await this.adapterForSession(sessionId)
     this.release(sessionId)
     try {
@@ -222,6 +289,8 @@ export class HostSessionManager {
     } catch (err) {
       this.log(`close ${sessionId}: harness cleanup failed: ${(err as Error).message}`)
     }
+    // Only now — the agent has let go of its cwd — tear down the worktree.
+    return this.endWorktree(sessionId)
   }
 
   /**
@@ -267,6 +336,27 @@ export class HostSessionManager {
   }
 
   // ── internals ──────────────────────────────────────────────────────────────
+
+  /** The wire view of a session: worktree sessions carry branch/base, never a path. */
+  private view(session: AgentSession): AgentSession {
+    const worktree = this.worktrees?.info(session.id)
+    if (!worktree) return { ...session }
+    const { projectPath: _hostPath, ...rest } = session
+    return { ...rest, worktree }
+  }
+
+  /** Remove (or keep, if dirty) the session's worktree and announce the end. */
+  private async endWorktree(sessionId: string): Promise<SessionEnded> {
+    let outcome: WorktreeOutcome | undefined
+    try {
+      outcome = await this.worktrees?.release(sessionId)
+    } catch (err) {
+      this.log(`close ${sessionId}: worktree cleanup failed: ${(err as Error).message}`)
+    }
+    const ended: SessionEnded = { sessionId, ...(outcome ? { worktree: outcome } : {}) }
+    for (const fn of this.endedListeners) fn(ended)
+    return ended
+  }
 
   private track(session: AgentSession, adapter: HarnessAdapter, started = false): void {
     const existing = this.sessions.get(session.id)
@@ -342,7 +432,10 @@ export class HostSessionManager {
         })
         // Let the failure event flush before the session's queue is dropped.
         this.releaseAfterFlush(id)
-        void adapter.closeSession?.(id).catch(() => {})
+        void (async () => {
+          await adapter.closeSession?.(id).catch(() => {})
+          await this.endWorktree(id)
+        })()
       }
     })()
   }
