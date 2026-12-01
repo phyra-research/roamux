@@ -52,6 +52,7 @@ const DEFAULT_MOCK_DIFF: ChangedFile[] = [
  *   - contains "secret"     → the command carries a fake token (redaction demo)
  *   - contains "fail"       → emits agent.failed
  *   - contains "crash"      → the (simulated) agent process dies mid-run
+ *   - contains review comments (#143) → the reply quotes the first file:line and comment
  *
  * Checkpoints (#140, via setCheckpoints) pause with a structured approval:
  *   - plan      → before any tool, with the step list
@@ -337,9 +338,12 @@ export class MockAgentAdapter implements HarnessAdapter {
       }
 
       await this.delay(ac.signal)
+      const review = reviewQuote(prompt)
       this.emit(sessionId, {
         type: "assistant.message",
-        text: `This project is a sample repository. You asked: "${prompt}".`,
+        text: review
+          ? `Addressing your review comment on ${review.at}: "${review.comment}" — updating it now.`
+          : `This project is a sample repository. You asked: "${prompt}".`,
       })
       this.finish(sessionId)
     } catch (err) {
@@ -429,4 +433,20 @@ export class MockAgentAdapter implements HarnessAdapter {
       )
     })
   }
+}
+
+/**
+ * The first inline review comment in a follow-up prompt (#143): the
+ * `path:line` it is anchored on and its body — lets tests and the local demo
+ * show the agent "quoting" the review it received.
+ */
+function reviewQuote(prompt: string): { at: string; comment: string } | undefined {
+  const lines = prompt.split("\n")
+  const i = lines.findIndex((l) => /^- .*, on \S+:\d+ /.test(l))
+  if (i < 0) return undefined
+  const at = /, on (\S+:\d+) /.exec(lines[i] ?? "")?.[1]
+  const body = lines
+    .slice(i + 1)
+    .find((l) => l.startsWith("    ") && !l.trimStart().startsWith(">") && !l.includes("[stale"))
+  return at && body ? { at, comment: body.trim() } : undefined
 }
