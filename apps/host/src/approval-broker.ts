@@ -13,7 +13,8 @@ import { type Redactor, createRedactor } from "./redact.js"
  * Who may answer approvals / change checkpoints on this host (#140).
  *
  * - `owner`  — linked Ably host. A sender Ably identified must be
- *              `client:{ownerUserId}`. An UNidentified sender can only be a
+ *              `client:{ownerUserId}` (browser) or `mcp:{ownerUserId}` (the
+ *              owner's MCP server). An UNidentified sender can only be a
  *              server-side root-key holder (MCP server, platform) — browsers
  *              always carry a token-bound clientId — so it's allowed.
  * - `local`  — WS relay on loopback: only this machine's clients reach it.
@@ -31,7 +32,15 @@ export type AuthResult = { ok: true } | { ok: false; reason: string }
 export function authorizeApprover(policy: ApprovalPolicy, senderId?: string): AuthResult {
   switch (policy.kind) {
     case "owner":
-      if (senderId === undefined || senderId === `client:${policy.ownerUserId}`) return { ok: true }
+      // `client:` is the browser's token-bound id; `mcp:` is the owner's own
+      // MCP server (a key holder — a browser token can't claim that id).
+      if (
+        senderId === undefined ||
+        senderId === `client:${policy.ownerUserId}` ||
+        senderId === `mcp:${policy.ownerUserId}`
+      ) {
+        return { ok: true }
+      }
       return { ok: false, reason: `sender ${senderId} is not this host's owner` }
     case "local":
       return { ok: true }

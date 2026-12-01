@@ -307,6 +307,8 @@ describe("ApprovalBroker — sender policy", () => {
   test("authorizeApprover + isLoopbackUrl edge cases", () => {
     expect(authorizeApprover({ kind: "local" }, "anything").ok).toBe(true)
     expect(authorizeApprover({ kind: "owner", ownerUserId: "u1" }, "host:x").ok).toBe(false)
+    expect(authorizeApprover({ kind: "owner", ownerUserId: "u1" }, "mcp:u1").ok).toBe(true)
+    expect(authorizeApprover({ kind: "owner", ownerUserId: "u1" }, "mcp:u2").ok).toBe(false)
     expect(isLoopbackUrl("ws://127.evil.com")).toBe(false)
     expect(isLoopbackUrl("ws://127.0.0.2:1")).toBe(true)
   })
