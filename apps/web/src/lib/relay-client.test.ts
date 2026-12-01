@@ -49,3 +49,35 @@ describe("RelayClient — parallel sessions (#137)", () => {
     expect(r?.message).toContain("limit of 3")
   })
 })
+
+describe("RelayClient — worktrees (#138)", () => {
+  test("a kept dirty worktree is surfaced; a removed one is not", () => {
+    const c = new RelayClient({ kind: "ws", relayUrl: "ws://unused" })
+    feed(c, { kind: "session.closed", sessionId: "a", worktree: "removed", message: "ok" })
+    expect(c.getSnapshot().keptWorktree).toBeNull()
+    feed(c, {
+      kind: "session.closed",
+      sessionId: "b",
+      branch: "roamux/s-1a2b3c4d",
+      worktree: "kept",
+      uncommittedFiles: 2,
+      message: "kept on roamux/s-1a2b3c4d",
+    })
+    expect(c.getSnapshot().keptWorktree?.branch).toBe("roamux/s-1a2b3c4d")
+  })
+
+  test("diff.snapshot keeps the branch and base per session", () => {
+    const c = new RelayClient({ kind: "ws", relayUrl: "ws://unused" })
+    feed(c, { kind: "sessions.snapshot", sessions: [session("a")] })
+    feed(
+      c,
+      {
+        kind: "event",
+        event: { type: "diff.snapshot", files: [], branch: "roamux/s-1", base: "main@abc1234" },
+      },
+      "a",
+    )
+    expect(c.getSnapshot().diffs.a?.branch).toBe("roamux/s-1")
+    expect(c.getSnapshot().diffs.a?.base).toBe("main@abc1234")
+  })
+})

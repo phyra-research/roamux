@@ -119,6 +119,14 @@ export default function HostPage() {
           </div>
         )}
 
+        {state.keptWorktree ? (
+          // A session ended with uncommitted work in its worktree (#138): the
+          // host kept it rather than delete anything — say where it is.
+          <p className="mb-3 rounded-xl border border-paper-line bg-paper-surface px-3 py-2 text-caption text-text">
+            {state.keptWorktree.message}
+          </p>
+        ) : null}
+
         {sessions.length === 0 ? (
           <Card
             variant="outlined"
@@ -147,7 +155,11 @@ export default function HostPage() {
                       <div className="truncate text-body font-medium text-text">{s.title}</div>
                       <div className="truncate text-caption text-text-muted">
                         {s.model ?? "agent"}
-                        {s.projectPath ? ` · ${s.projectPath}` : ""}
+                        {s.worktree
+                          ? ` · ${s.worktree.branch}`
+                          : s.projectPath
+                            ? ` · ${s.projectPath}`
+                            : ""}
                       </div>
                     </div>
                     <SessionPhaseIndicator
