@@ -100,6 +100,13 @@
         "zod": "^3.24.1",
       },
     },
+    "packages/provisioners": {
+      "name": "@openremote/provisioners",
+      "version": "0.0.0",
+      "dependencies": {
+        "zod": "^3.24.1",
+      },
+    },
   },
   "packages": {
     "@ably/msgpack-js": ["@ably/msgpack-js@0.4.1", "", { "dependencies": { "bops": "^1.0.1" } }, "sha512-Sjxj6SOr17hExAVrsycN7u6oV4PhZcK7Z2S8dM71CH/butgO47cSo/TL6FJPCXUyDAzKkOWjMUpJGyZkEpyu4Q=="],
@@ -227,6 +234,8 @@
     "@openremote/mcp": ["@openremote/mcp@workspace:apps/mcp"],
 
     "@openremote/protocol": ["@openremote/protocol@workspace:packages/protocol"],
+
+    "@openremote/provisioners": ["@openremote/provisioners@workspace:packages/provisioners"],
 
     "@openremote/relay": ["@openremote/relay@workspace:apps/relay"],
 
