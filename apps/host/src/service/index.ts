@@ -21,6 +21,7 @@ import { installSystemd, systemdStatus, uninstallSystemd } from "./systemd.js"
 export const INLINE_ENV_VARS = [
   "AGENT_ADAPTER",
   "HOST_DB_PATH",
+  "HOST_MAX_SESSIONS",
   "HOST_NAME",
   "OPENCODE_URL",
   "TRANSPORT",

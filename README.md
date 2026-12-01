@@ -99,7 +99,8 @@ agent + a task → **Start**, and watch it run.
 
 Configure via env: `AGENT_ADAPTER=opencode|claude-code|codex` picks the agent
 (default `opencode`), `DEFAULT_PROJECT_PATH=<dir>` sets the project (default: the
-current directory), `HOST_NAME=<name>` labels the machine.
+current directory), `HOST_NAME=<name>` labels the machine, and
+`HOST_MAX_SESSIONS=<n>` caps how many agent sessions run at once (default 8).
 
 ## How it works
 

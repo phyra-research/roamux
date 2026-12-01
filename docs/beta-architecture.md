@@ -204,7 +204,8 @@ The routing header (`protocolVersion`, `hostId`, `sessionId`, `messageId`) stays
 ### 5.2 Commands (the entire remote-control surface)
 
 `prompt.send` · `session.create(projectId, harnessType, initialPrompt)` ·
-`run.cancel` · `permission.respond` · `session.refresh` · `diff.request`.
+`run.cancel` · `permission.respond` · `session.refresh` · `diff.request` ·
+`session.close` (as built, #137 — see §6.1).
 
 ### 5.3 Events
 
@@ -251,6 +252,45 @@ stateDiagram-v2
 
 The session is daemon-owned; **phone disconnects do not end it**. A second device
 can join without restarting the harness (§9 late-join).
+
+### 6.1 Parallel sessions (#137, as built)
+
+A host runs **N sessions at once**. `HostSessionManager` owns the set:
+
+- **Ownership & routing.** Each live session is tracked together with the harness
+  adapter that runs it, and `prompt.send`, `session.abort`, `permission.respond` and
+  `diff.request` go to *that* adapter. There is no "primary adapter". A command that
+  names a session this host doesn't own is refused before any harness sees it.
+  Sessions a harness already knows about (OpenCode's existing sessions, for example)
+  are adopted when the list is read.
+- **Multiplexed event pump.** `manager.events()` merges every adapter's stream into
+  per-session queues. It drains them round-robin, so one chatty session can't starve
+  the others, and each session's events keep their order. The relay pump then adds
+  run ids and **per-session** `sequence` numbers (1, 2, 3, … with no gaps per session),
+  even though all sessions share one control channel.
+- **Limits.** `HOST_MAX_SESSIONS` (default 8) caps how many sessions can be live at
+  once, adopted ones included. A `session.create` over the cap is refused with
+  `command.rejected { reason: "limit" }`. Each session's event queue is capped by
+  `maxQueuedEventsPerSession` (default 1000, oldest dropped and counted), and all of a
+  session's state is deleted when it ends.
+- **Ending one session.** `session.close` stops the session's run, makes its harness
+  release its process (Claude Code and Codex SIGTERM that session's subprocess; OpenCode
+  sessions share one localhost `opencode serve`, so the run is aborted), and frees the
+  slot. Other sessions are untouched. `session.abort` still only stops the current run.
+- **Crash cleanup.** A failed run (non-zero exit) marks only that session `error`. If a
+  harness's whole event stream dies, its sessions get `agent.failed` and are released,
+  and the other harnesses keep pumping. `shutdown()` and the process `exit` hook close
+  every session, so no agent subprocess is left orphaned.
+- **Live list.** Whenever a session starts, ends or changes status, the host pushes
+  `sessions.snapshot` and `host.state` (`activeSessions`/`maxSessions`).
+
+**Protocol additions** are carried in the existing v1 envelope, and every one of them is
+Zod-validated wherever it crosses a trust boundary. CLAUDE.md §2 puts versioning on the
+envelope (`protocolVersion`), not on each message, so these additions do not bump it:
+`session.close` (command), `command.rejected` (host → client, forwarded by the relay;
+only messages the host wrote itself, never raw harness errors) and optional
+`HostInfo.maxSessions`. Older peers stay safe. An unknown `kind` or command fails
+`parseWith` and the frame is dropped, and an old host simply ignores `session.close`.
 
 ---
 
