@@ -129,6 +129,16 @@ export class OpenCodeAdapter implements HarnessAdapter {
   }
 
   /**
+   * OpenCode runs every session inside one shared localhost `opencode serve`
+   * (owned by the host), so there is no per-session process to kill: closing
+   * stops the session's run. The session's history stays in OpenCode; the
+   * host stops tracking it.
+   */
+  async closeSession(sessionId: string): Promise<void> {
+    await this.abortSession(sessionId)
+  }
+
+  /**
    * The project's uncommitted changes (working tree vs. git HEAD) — the same set
    * `git status` shows, which is what a user checks against.
    *
