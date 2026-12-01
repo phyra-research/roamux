@@ -6,6 +6,12 @@ import {
   FeedbackSchema,
   ResolutionReasonSchema,
 } from "./approval.js"
+import {
+  CollabAuthorSchema,
+  MAX_COMMENT_HISTORY,
+  PresenceMemberSchema,
+  SessionCommentSchema,
+} from "./collab.js"
 import { ChangedFileSchema } from "./diff.js"
 
 /**
@@ -82,6 +88,36 @@ export const AgentEventSchema = z.discriminatedUnion("type", [
     type: z.literal("checkpoints.updated"),
     checkpoints: CheckpointConfigSchema,
     supported: z.boolean(),
+  }),
+  // ── #141 collaboration (host-emitted; never open a run) ──────────────────
+  z.object({
+    // Everyone currently on this session. Sent whenever it changes.
+    type: z.literal("presence.snapshot"),
+    members: z.array(PresenceMemberSchema).max(100),
+  }),
+  z.object({
+    type: z.literal("comment.added"),
+    comment: SessionCommentSchema,
+  }),
+  z.object({
+    // These queued comments were folded into an agent turn.
+    type: z.literal("comment.delivered"),
+    commentIds: z.array(z.string()).max(MAX_COMMENT_HISTORY),
+  }),
+  z.object({
+    // Comment history (oldest first), sent in reply to `comments.list`.
+    type: z.literal("comments.snapshot"),
+    comments: z.array(SessionCommentSchema).max(MAX_COMMENT_HISTORY),
+  }),
+  z.object({
+    // A prompt someone sent to this session, so other viewers see who steered.
+    // `commandId` is the sender's envelope messageId (lets it dedupe its own
+    // optimistic echo). Text is redacted and capped by the host.
+    type: z.literal("prompt.echo"),
+    commandId: z.string(),
+    author: CollabAuthorSchema,
+    text: z.string().max(8_000),
+    truncated: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("agent.waiting"),
