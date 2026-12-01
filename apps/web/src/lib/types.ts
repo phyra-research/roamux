@@ -49,7 +49,13 @@ export type SessionCheckpoints = {
   supported: boolean
 }
 
-export type PendingCommandKind = "prompt" | "abort" | "permission" | "checkpoints" | "comment"
+export type PendingCommandKind =
+  | "prompt"
+  | "abort"
+  | "permission"
+  | "checkpoints"
+  | "comment"
+  | "review"
 export type PendingCommandStatus = "pending" | "confirmed" | "failed"
 
 /**

@@ -609,6 +609,7 @@ export class RelayClient {
       presence: next.presence,
       comments: next.comments,
       teammatePrompts: next.teammatePrompts,
+      reviews: next.reviews,
       collabSupported: next.collabSupported,
     })
     // Our own prompt echoed back is a real confirmation that the host took it.
@@ -623,6 +624,20 @@ export class RelayClient {
           cmd.status === "pending" &&
           cmd.messageId &&
           event.comment.id === `c_${cmd.messageId}`
+        ) {
+          this.clearTimeoutFor(cmd.id)
+          this.setPendingCommand({ ...cmd, status: "confirmed" })
+        }
+      }
+    }
+    // #143: our review was applied (id = r_{messageId}).
+    if (event.type === "review.submitted") {
+      for (const cmd of Object.values(this.state.pendingCommands)) {
+        if (
+          cmd.kind === "review" &&
+          cmd.status === "pending" &&
+          cmd.messageId &&
+          event.reviewId === `r_${cmd.messageId}`
         ) {
           this.clearTimeoutFor(cmd.id)
           this.setPendingCommand({ ...cmd, status: "confirmed" })

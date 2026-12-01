@@ -81,3 +81,45 @@ describe("RelayClient — worktrees (#138)", () => {
     expect(c.getSnapshot().diffs.a?.base).toBe("main@abc1234")
   })
 })
+
+describe("RelayClient — review (#143)", () => {
+  test("diff revisions and appended diff-line comments survive the inbound parse", () => {
+    const c = new RelayClient({ kind: "ws", relayUrl: "ws://unused" })
+    feed(c, { kind: "sessions.snapshot", sessions: [session("a")] })
+    const file = {
+      path: "src/auth.ts",
+      status: "modified" as const,
+      patch: "",
+      additions: 0,
+      deletions: 0,
+    }
+    feed(
+      c,
+      { kind: "event", event: { type: "diff.snapshot", files: [{ ...file, revision: "r1" }] } },
+      "a",
+    )
+    expect(c.getSnapshot().diffs.a?.files[0]?.revision).toBe("r1")
+    const inline = {
+      id: "c_1",
+      author: { userId: "u1", label: "dev" },
+      text: "why?",
+      anchor: {
+        kind: "diff_line" as const,
+        path: "src/auth.ts",
+        line: 3,
+        side: "new" as const,
+        revision: "r1",
+      },
+      toAgent: true,
+      delivery: "queued" as const,
+      createdAt: 1,
+    }
+    feed(c, { kind: "event", event: { type: "comments.snapshot", comments: [] } }, "a")
+    feed(
+      c,
+      { kind: "event", event: { type: "comments.snapshot", comments: [inline], append: true } },
+      "a",
+    )
+    expect(c.getSnapshot().comments.a?.map((x) => x.id)).toEqual(["c_1"])
+  })
+})
