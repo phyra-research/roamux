@@ -8,9 +8,9 @@ import { controlChannel, sessionChannel } from "./channels.js"
  * connection.on/state, channels.get, channel.subscribe/publish.
  */
 class FakeChannel {
-  subscribers: Array<(msg: { data: unknown }) => void> = []
+  subscribers: Array<(msg: { data: unknown; clientId?: string }) => void> = []
   published: { name: string; data: unknown }[] = []
-  subscribe(_name: string, cb: (msg: { data: unknown }) => void) {
+  subscribe(_name: string, cb: (msg: { data: unknown; clientId?: string }) => void) {
     this.subscribers.push(cb)
     return Promise.resolve()
   }
@@ -18,8 +18,8 @@ class FakeChannel {
     this.published.push({ name, data })
     return Promise.resolve()
   }
-  deliver(data: unknown) {
-    for (const cb of this.subscribers) cb({ data })
+  deliver(data: unknown, clientId?: string) {
+    for (const cb of this.subscribers) cb(clientId === undefined ? { data } : { data, clientId })
   }
 }
 
@@ -114,6 +114,17 @@ describe("AblyTransport", () => {
     t.connect()
     realtime()!.channelsByName.get("openremote:c")!.deliver("inbound-1")
     expect(got).toEqual(["inbound-1"])
+  })
+
+  test("onMessage passes the Ably clientId as senderId (and omits it when absent)", () => {
+    const { t, realtime } = makeTransport("openremote:c")
+    const got: Array<string | undefined> = []
+    t.onMessage((_f, meta) => got.push(meta?.senderId))
+    t.connect()
+    const ch = realtime()!.channelsByName.get("openremote:c")!
+    ch.deliver("a", "client:user-1")
+    ch.deliver("b")
+    expect(got).toEqual(["client:user-1", undefined])
   })
 
   test("non-string channel data is ignored", () => {
