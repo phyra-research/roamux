@@ -29,7 +29,12 @@ export function CheckpointsControl({
   onChange: (next: CheckpointConfig) => void
 }) {
   const [open, setOpen] = useState(false)
-  const config = current?.checkpoints ?? DEFAULT_CHECKPOINTS
+  // Show the requested state while the set is in flight, then the host's reply.
+  const requested =
+    pending?.status === "pending" && pending.command.type === "checkpoints.set"
+      ? pending.command.checkpoints
+      : undefined
+  const config = requested ?? current?.checkpoints ?? DEFAULT_CHECKPOINTS
   const active = OPTIONS.filter((o) => config[o.key]).length
   const unsupported = current?.supported === false || (!current && pending?.status === "failed")
   const busy = pending?.status === "pending"
