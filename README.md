@@ -108,6 +108,11 @@ which prompts the others sent, and a shared comments panel. A comment can also
 go to the agent: it is queued and becomes part of the agent's next turn
 (`docs/beta-architecture.md` §8.2).
 
+**Review** a session's plan and diff side by side: tap a diff line or plan step
+to comment, then Approve, Deny or **Request changes**. Request changes declines
+the pending plan or edit, and your inline comments, quoted with their
+`file:line` context, become the agent's next instruction (§8.3).
+
 `HOST_MAX_SESSIONS=<n>` caps how many agent sessions run at once (default 8).
 `HOST_PROJECTS=<dir>:<dir>` approves more repos, and `HOST_WORKTREE_DIR=<dir>` sets
 where per-session git worktrees live (default `~/.roamux/worktrees`). Tick

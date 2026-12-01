@@ -205,7 +205,8 @@ The routing header (`protocolVersion`, `hostId`, `sessionId`, `messageId`) stays
 
 `prompt.send` · `session.create(projectId, harnessType, initialPrompt, checkpoints?, worktree?)` ·
 `run.cancel` · `permission.respond(allow|deny, feedback?)` · `checkpoints.set` ·
-`session.refresh` · `diff.request` · `session.close` (as built, #137 — see §6.1).
+`session.refresh` · `diff.request` · `session.close` (as built, #137 — see §6.1) ·
+`review.submit` (#143 — see §8.3).
 
 ### 5.3 Events
 
@@ -521,6 +522,66 @@ single-user; the org model swaps in its own.
 whole by older peers (`collab.test.ts` checks this against frozen schemas). An
 older host ignores the commands, and the panel then says the host doesn't
 support comments.
+
+### 8.3 Review: plan + diff, inline comments, review-then-approve (#143)
+
+The session page has a **Review** view. It shows the agent's plan (the pending
+#140 `plan` approval, or a proposed `file_edit`) beside the session's diff (the
+#138 per-session or worktree diff, with branch and base), one file at a time
+with old and new line numbers. The user taps a diff line or a plan step to add
+a draft comment, then submits the whole review in one step. The view opens by
+itself when a plan or file-write approval arrives.
+
+This adds no second comment system and no new auth path. Inline comments are
+#141 comments with a new anchor kind. The verdict goes through the #140
+`ApprovalBroker`. `ReviewCoordinator` (`apps/host/src/review.ts`) only
+connects the two.
+
+| Client → host | Host → everyone on the session |
+|---|---|
+| `diff.request` (unchanged) | `diff.snapshot`, where each file now carries `revision` (a sha256 of its path + patch, 16 hex) |
+| `review.submit {viewerId, verdict: approve\|deny\|request_changes, permissionId?, comments: [{anchor, text}] ≤ 20, summary?}` | `comment.added` per comment, `permission.resolved`, then `review.submitted {reviewId, verdict, author, commentIds}` |
+| `comment.post` with `anchor: {kind: "diff_line", path, line, side: old\|new, revision, base?}` | `comment.added` |
+| `comments.list` | `comments.snapshot` (session and plan-step comments), then a second `comments.snapshot {append: true}` with the diff-line comments |
+
+- **One step, all or nothing.** The host authorizes once, using the #141/#140
+  policy. It then checks that `permissionId` is still pending and that the
+  batch fits the agent queue (≤ 20 comments, ≤ 8000 characters). Only after
+  that does it post the comments and answer the approval. A sender who fails
+  authorization gets no events and causes no effect. An authorized review that
+  can't be applied comes back as `command.rejected` and changes nothing.
+- **Verdicts.**
+  - `approve` allows the action; the comments follow as the next turn after
+    the run.
+  - `deny` denies the action.
+  - `request_changes` denies with feedback (the summary, or a default line).
+    The broker's existing `flushFeedback` then sends that feedback plus the
+    queued comments as **one** next turn.
+  - Without a pending approval, `request_changes` sends the review (with the
+    summary as a session comment) as the agent's next instruction straight
+    away when the session is idle.
+- **What the agent reads.** Each diff-line comment names `path:line`, the side
+  and the diff base. It quotes the redacted patch lines around the anchored
+  line (±2 lines, at most 600 characters). When the file's revision has changed
+  since the comment was written, the host marks it `[stale: …]` and quotes
+  nothing. Staleness is judged against the last diff the host served. The UI
+  shows the same check as an "outdated" badge.
+- **Security.**
+  - Anchor paths must be repo-relative: no leading `/` or `\`, no drive
+    letter, no `..`.
+  - Comment text, summaries, anchor labels and quoted diff lines go through
+    the #140 redactor before they reach other viewers or the agent.
+  - No host path is ever sent to a client.
+  - The quoted context is computed and kept host-side; it never goes on the
+    wire.
+
+**Compatibility.** `protocolVersion` stays 1 (`review.test.ts` checks this
+against frozen pre-#143 schemas).
+- An older host drops `review.submit` and diff-line `comment.post` whole. It
+  also sends no diff `revision`, so the UI keeps the diff read-only and leaves
+  answering to the normal approval card.
+- An older client drops `review.submitted` and the appended diff-line snapshot,
+  but keeps the first snapshot. It only loses sight of diff-line comments.
 
 ---
 
