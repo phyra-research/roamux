@@ -1,5 +1,12 @@
 import { z } from "zod"
 import { CheckpointConfigSchema, FeedbackSchema } from "./approval.js"
+import {
+  CommentAnchorSchema,
+  CommentTextSchema,
+  PresenceStateSchema,
+  ViewerIdSchema,
+  ViewerLabelSchema,
+} from "./collab.js"
 
 /**
  * RemoteCommand — the *only* things a remote client is allowed to ask a host to
@@ -13,6 +20,9 @@ export const RemoteCommandSchema = z
       type: z.literal("prompt.send"),
       sessionId: z.string(),
       text: z.string().min(1),
+      // #141 (optional; older hosts strip it): which tab sent it, so the echo
+      // other viewers see names the right device.
+      viewerId: ViewerIdSchema.optional(),
     }),
     z.object({
       type: z.literal("session.abort"),
@@ -62,6 +72,37 @@ export const RemoteCommandSchema = z
       type: z.literal("checkpoints.set"),
       sessionId: z.string(),
       checkpoints: CheckpointConfigSchema,
+    }),
+    // ── #141 collaboration (host-mediated; see collab.ts) ──────────────────
+    z.object({
+      // Heartbeat: "this tab is on this session". Re-sent every ~20s; the host
+      // expires a viewer it hasn't heard from. Replies with `presence.snapshot`.
+      type: z.literal("presence.update"),
+      sessionId: z.string(),
+      viewerId: ViewerIdSchema,
+      state: PresenceStateSchema,
+      label: ViewerLabelSchema.optional(),
+    }),
+    z.object({
+      type: z.literal("presence.leave"),
+      sessionId: z.string(),
+      viewerId: ViewerIdSchema,
+    }),
+    z.object({
+      // A comment on the session (or a plan step). With `toAgent`, the host
+      // queues it and folds it into the agent's next turn once the run ends.
+      type: z.literal("comment.post"),
+      sessionId: z.string(),
+      viewerId: ViewerIdSchema,
+      text: CommentTextSchema,
+      anchor: CommentAnchorSchema.optional(),
+      toAgent: z.boolean().default(false),
+      label: ViewerLabelSchema.optional(),
+    }),
+    z.object({
+      // Late joiner catch-up: host replies with `comments.snapshot` + presence.
+      type: z.literal("comments.list"),
+      sessionId: z.string(),
     }),
   ])
   .superRefine((cmd, ctx) => {

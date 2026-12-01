@@ -11,6 +11,7 @@ import {
   serialize,
 } from "@openremote/protocol"
 import { ApprovalBroker, type ApprovalPolicy, approvalPolicyFor } from "./approval-broker.js"
+import { CollabHub } from "./collab-hub.js"
 import { handleCommand } from "./command-handler.js"
 import type { HostSessionManager } from "./host-session-manager.js"
 import { IdempotencyCache } from "./idempotency-cache.js"
@@ -55,19 +56,34 @@ export class RelayConnection {
   private readonly idempotency = new IdempotencyCache()
   private readonly log: (msg: string) => void
   readonly approvals: ApprovalBroker
+  readonly collab: CollabHub
 
   constructor(private readonly opts: RelayConnectionOptions) {
     this.log = opts.log ?? (() => {})
+    const policy: ApprovalPolicy =
+      opts.approvalPolicy ??
+      (opts.createTransport
+        ? { kind: "closed", why: "no approval policy configured for this transport" }
+        : approvalPolicyFor({ transport: "ws", relayUrl: opts.relayUrl }))
+    // #141: presence + comments, authorized by the same policy as approvals
+    // (today: the owner's own devices). The org model plugs in via `authorize`.
+    this.collab = new CollabHub({
+      policy,
+      emit: (sessionId, event) => this.forward(sessionId, event),
+      isRunOpen: (sessionId) => this.runTracker.isOpen(sessionId),
+      // #137 removes manager.primary(): switch this to the per-session lookup.
+      sendPrompt: async (sessionId, text) => {
+        await this.opts.manager.primary()?.sendPrompt(sessionId, text)
+      },
+      log: this.log,
+    })
     this.approvals = new ApprovalBroker({
       // #137 removes manager.primary(): switch this to the per-session lookup.
       resolveAdapter: () => this.opts.manager.primary(),
       emit: (sessionId, event) => this.forward(sessionId, event),
-      policy:
-        opts.approvalPolicy ??
-        (opts.createTransport
-          ? { kind: "closed", why: "no approval policy configured for this transport" }
-          : approvalPolicyFor({ transport: "ws", relayUrl: opts.relayUrl })),
+      policy,
       log: this.log,
+      followUp: (sessionId) => this.collab.takeFollowUp(sessionId),
       ...(opts.approvalTimeoutMs !== undefined ? { defaultTimeoutMs: opts.approvalTimeoutMs } : {}),
     })
     const url = `${this.opts.relayUrl.replace(/\/$/, "")}/host`
@@ -94,6 +110,7 @@ export class RelayConnection {
   stop(): void {
     // Resolve pending approvals while the transport can still carry the news.
     this.approvals.dispose()
+    this.collab.dispose()
     this.closed = true
     this.transport.close()
   }
@@ -156,6 +173,8 @@ export class RelayConnection {
     try {
       const replies = await handleCommand(this.opts.manager, msg.command, {
         approvals: this.approvals,
+        collab: this.collab,
+        commandId: parsed.value.messageId,
         ...(meta?.senderId !== undefined ? { senderId: meta.senderId } : {}),
       })
       // Session-scoped commands (e.g. diff.request) reply with an `event` message;

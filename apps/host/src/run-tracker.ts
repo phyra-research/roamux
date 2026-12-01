@@ -34,6 +34,11 @@ export class RunTracker {
   /** sessionId → the currently-open runId, if a run is in progress. */
   private readonly openRun = new Map<string, string>()
 
+  /** Is a run in progress on this session (opened and not yet completed/failed)? */
+  isOpen(sessionId: string): boolean {
+    return this.openRun.has(sessionId)
+  }
+
   annotate(sessionId: string, event: AgentEvent): AnnotatedEvent[] {
     const out: AnnotatedEvent[] = []
     let runId = this.openRun.get(sessionId)

@@ -1,5 +1,6 @@
 import type { HostToRelay, RemoteCommand } from "@openremote/protocol"
 import type { ApprovalBroker } from "./approval-broker.js"
+import type { CollabHub } from "./collab-hub.js"
 import type { HostSessionManager } from "./host-session-manager.js"
 
 /**
@@ -11,6 +12,10 @@ export type CommandContext = {
   approvals?: ApprovalBroker
   /** Transport-authenticated sender (FrameMeta.senderId), if any. */
   senderId?: string
+  /** #141 presence/comments. Without it, collab commands are ignored. */
+  collab?: CollabHub
+  /** The command envelope's messageId (lets a sender dedupe its prompt echo). */
+  commandId?: string
 }
 
 /**
@@ -33,6 +38,17 @@ export async function handleCommand(
 
   switch (command.type) {
     case "prompt.send": {
+      // #141: let the session's other viewers see who steered (redacted),
+      // ordered before the agent's output.
+      if (ctx.collab && ctx.commandId) {
+        ctx.collab.echoPrompt(
+          command.sessionId,
+          command.text,
+          ctx.senderId,
+          ctx.commandId,
+          command.viewerId,
+        )
+      }
       await adapter?.sendPrompt(command.sessionId, command.text)
       return []
     }
@@ -117,6 +133,16 @@ export async function handleCommand(
             supported: false,
           } as const)
       return updated ? [{ kind: "event", event: updated }] : []
+    }
+
+    case "presence.update":
+    case "presence.leave":
+    case "comment.post":
+    case "comments.list": {
+      // Authorized, redacted and capped inside the hub; an older host (no hub)
+      // drops these, and the UI treats silence as "not supported".
+      const replies = ctx.collab?.handle(command, ctx.senderId, ctx.commandId) ?? []
+      return replies.map((event) => ({ kind: "event", event }) as const)
     }
 
     case "projects.list": {

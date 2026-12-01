@@ -616,3 +616,189 @@ describe("approvals over an identified transport (#140)", () => {
     await a.stop()
   })
 })
+
+// ── #141 collaboration over the real relay ───────────────────────────────────
+
+describe("collaboration (#141)", () => {
+  /** A host on its own pairing token with `n` paired browsers (one user's devices). */
+  async function collabRig(token: string, n: number, stepMs = 5) {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs })
+    await a.start()
+    const conn = new RelayConnection({
+      relayUrl: `ws://127.0.0.1:${port}`,
+      manager: managerFor(a),
+      store: new HostStore(":memory:"),
+      deviceId: `host-${token}`,
+      pairingToken: token,
+      hostInfo: () => ({
+        deviceId: `host-${token}`,
+        name: "collab-mac",
+        online: true,
+        adapter: "mock",
+        activeSessions: 1,
+      }),
+    })
+    conn.start()
+    await new Promise((r) => setTimeout(r, 150))
+    const clients: TestClient[] = []
+    for (let i = 0; i < n; i++) {
+      const c = new TestClient(`ws://127.0.0.1:${port}/client`)
+      await c.open()
+      c.pair(token)
+      clients.push(c)
+    }
+    await new Promise((r) => setTimeout(r, 80))
+    const done = async () => {
+      for (const c of clients) c.close()
+      conn.stop()
+      await a.stop()
+    }
+    return { a, conn, clients, done }
+  }
+
+  const S = "mock-session-1"
+  const COLLAB_TYPES: AgentEvent["type"][] = [
+    "presence.snapshot",
+    "comment.added",
+    "comment.delivered",
+    "comments.snapshot",
+    "prompt.echo",
+  ]
+
+  test("a second device sees presence, comments and who steered; another host's client sees none", async () => {
+    const mine = await collabRig("collab-mine", 2)
+    const other = await collabRig("collab-other", 1)
+    const [phone, laptop] = mine.clients as [TestClient, TestClient]
+    const stranger = other.clients[0] as TestClient
+
+    phone.command({ type: "presence.update", sessionId: S, viewerId: "phone", state: "viewing" })
+    laptop.command({
+      type: "presence.update",
+      sessionId: S,
+      viewerId: "laptop",
+      state: "steering",
+      label: "dev · laptop",
+    })
+    await phone.waitForEvent(() =>
+      phone.events.some(
+        (e) => e.event.type === "presence.snapshot" && e.event.members.length === 2,
+      ),
+    )
+
+    laptop.command({
+      type: "comment.post",
+      sessionId: S,
+      viewerId: "laptop",
+      text: "looks good, but keep the API stable",
+      toAgent: false,
+    })
+    await phone.waitForEvent((t) => t.includes("comment.added"))
+    const added = phone.events.find((e) => e.event.type === "comment.added")
+    expect(added?.sessionId).toBe(S)
+    expect(added?.event.type === "comment.added" && added.event.comment.author.label).toBe(
+      "dev · laptop",
+    )
+
+    laptop.command({ type: "prompt.send", sessionId: S, text: "now add tests" })
+    await phone.waitForEvent((t) => t.includes("prompt.echo"))
+    const echo = phone.events.find((e) => e.event.type === "prompt.echo")?.event
+    expect(echo?.type === "prompt.echo" && echo.text).toBe("now add tests")
+
+    // Late joiner on the same account catches up.
+    const tablet = new TestClient(`ws://127.0.0.1:${port}/client`)
+    await tablet.open()
+    tablet.pair("collab-mine")
+    await new Promise((r) => setTimeout(r, 50))
+    tablet.command({ type: "comments.list", sessionId: S })
+    await tablet.waitForEvent((t) => t.includes("comments.snapshot"))
+    const snap = tablet.events.find((e) => e.event.type === "comments.snapshot")?.event
+    expect(snap?.type === "comments.snapshot" && snap.comments.length).toBe(1)
+    tablet.close()
+
+    await phone.waitForEvent((t) => t.includes("agent.completed"))
+    // Different host / pairing (stand-in for another user's channel): nothing leaks.
+    expect(stranger.events.some((e) => COLLAB_TYPES.includes(e.event.type))).toBe(false)
+
+    await mine.done()
+    await other.done()
+  })
+
+  test("a comment posted mid-run reaches the agent's next turn", async () => {
+    const { a, clients, done } = await collabRig("collab-agent", 1, 40)
+    const client = clients[0] as TestClient
+    client.command({ type: "prompt.send", sessionId: S, text: "inspect the repo" })
+    await client.waitForEvent((t) => t.includes("run.started"))
+    client.command({
+      type: "comment.post",
+      sessionId: S,
+      viewerId: "laptop",
+      text: "also check the README",
+      toAgent: true,
+    })
+    await client.waitForEvent((t) => t.includes("comment.added"))
+    const added = client.events.find((e) => e.event.type === "comment.added")?.event
+    expect(added?.type === "comment.added" && added.comment.delivery).toBe("queued")
+    expect(a.prompts).toHaveLength(1)
+
+    await client.waitForEvent((t) => t.filter((x) => x === "agent.completed").length >= 2, 8000)
+    expect(a.prompts).toHaveLength(2)
+    expect(a.prompts[1]?.text).toContain("Teammate comments")
+    expect(a.prompts[1]?.text).toContain("also check the README")
+    expect(client.events.some((e) => e.event.type === "comment.delivered")).toBe(true)
+    await done()
+  })
+})
+
+describe("collaboration over an identified transport (#141)", () => {
+  test("another user can neither comment nor appear present; the owner can", async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 5 })
+    await a.start()
+    const t = new FakeTransport()
+    const conn = new RelayConnection({
+      relayUrl: "unused",
+      manager: managerFor(a),
+      store: new HostStore(":memory:"),
+      deviceId: "host-ably",
+      pairingToken: "unused",
+      hostInfo: () => ({
+        deviceId: "host-ably",
+        name: "ably-mac",
+        online: true,
+        adapter: "mock",
+        activeSessions: 1,
+      }),
+      createTransport: () => t,
+      approvalPolicy: { kind: "owner", ownerUserId: "u1" },
+    })
+    conn.start()
+    const S = "mock-session-1"
+    const collab = () =>
+      t.events().filter((e) => e.type === "comment.added" || e.type === "presence.snapshot")
+
+    t.deliver(
+      { type: "presence.update", sessionId: S, viewerId: "x", state: "viewing" },
+      {
+        senderId: "client:u2",
+      },
+    )
+    t.deliver(
+      { type: "comment.post", sessionId: S, viewerId: "x", text: "hi", toAgent: true },
+      { senderId: "client:u2" },
+    )
+    t.deliver({ type: "prompt.send", sessionId: S, text: "hello" }, { senderId: "client:u2" })
+    await new Promise((r) => setTimeout(r, 60))
+    expect(collab()).toHaveLength(0)
+    expect(t.events().some((e) => e.type === "prompt.echo")).toBe(false)
+
+    t.deliver(
+      { type: "comment.post", sessionId: S, viewerId: "y", text: "mine", toAgent: false },
+      { senderId: "client:u1" },
+    )
+    await new Promise((r) => setTimeout(r, 60))
+    const added = t.events().find((e) => e.type === "comment.added")
+    expect(added?.type === "comment.added" && added.comment.author.userId).toBe("u1")
+
+    conn.stop()
+    await a.stop()
+  })
+})

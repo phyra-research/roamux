@@ -103,6 +103,11 @@ current directory), `HOST_NAME=<name>` labels the machine, and
 `APPROVAL_TIMEOUT_MS` sets how long an unanswered approval waits before it is
 denied (default 10 minutes). Remote approvals need a linked host (`roamux login`).
 
+Open the same session on several devices. Each one sees who else is viewing,
+which prompts the others sent, and a shared comments panel. A comment can also
+go to the agent: it is queued and becomes part of the agent's next turn
+(`docs/beta-architecture.md` §8.2).
+
 ## How it works
 
 ```

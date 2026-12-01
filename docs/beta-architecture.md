@@ -372,6 +372,70 @@ a bump as an explicit breaking change, and nothing here breaks a v1 parser:
 `packages/protocol/src/approval.test.ts` checks each new shape against frozen
 v1 schemas.
 
+### 8.2 Presence, comments and shared steering (#141, collaborative UI)
+
+Several viewers can watch and steer one session, see who is there, and leave
+comments, some of which go to the agent. This sub-PR builds the collaborative
+layer only. Today every viewer is the signed-in user on another tab or device,
+because channel scoping is unchanged. The org model (orgs, membership, channel
+scoping) is a separate sub-PR; [`org-contract.md`](org-contract.md) is the
+proposal it plugs into.
+
+**Host-mediated.** Clients send commands, and the host's `CollabHub`
+(`apps/host/src/collab-hub.ts`, keyed by `sessionId`) authorizes the sender,
+redacts, caps, and re-emits events. Those events reuse the existing `event`
+envelope, so neither the WS relay nor the Ably transport changes. Ably's own
+presence API is not used, because the host is the only party that can enforce
+who is present.
+
+| Client → host | Host → everyone on the session |
+|---|---|
+| `presence.update {viewerId, state: viewing\|steering, label?}`, a heartbeat every 20 s | `presence.snapshot {members}` whenever the member list changes; a viewer expires after 45 s of silence |
+| `presence.leave {viewerId}` | `presence.snapshot` |
+| `comment.post {text ≤ 2000, anchor?: session\|plan_step, toAgent}` | `comment.added {comment}` |
+| `comments.list` (late-join catch-up) | `comments.snapshot` + `presence.snapshot` |
+| `prompt.send` (gains an optional `viewerId`) | `prompt.echo {commandId, author, text}`, so other viewers see who steered |
+
+- **Identity.** `author.userId` is derived from `FrameMeta.senderId`
+  (`client:{uid}` / `mcp:{uid}`), never from the frame. `label` is a
+  self-declared display hint. It is capped at 64 characters, stripped of control
+  characters, and never used to authorize anything. `viewerId` only tells one
+  user's tabs apart.
+- **Who may join or comment.** Today this is the same policy as approvals
+  (§8.1): the owner's own devices on a linked host, or loopback WS. Unlinked
+  pairing channels and off-loopback relays are rejected. A rejected command
+  emits nothing.
+- **Caps.** Comments are at most 2000 characters, and the host keeps a history
+  of 200 per session. Each user may post 20 comments per minute per session. At
+  most 50 viewers per session and 10 per user. The agent queue holds at most 20
+  comments and 8000 characters; a comment over the cap is kept for humans with
+  `delivery: "none"`.
+- **Secrets.** Comment, label and echoed prompt text goes through the #140
+  redactor on receipt. Teammates and the agent therefore only ever see the
+  redacted text.
+- **Comment to agent.** A `toAgent` comment is queued while a run is open. When
+  the run ends, `ApprovalBroker.flushFeedback` takes the queue (through its
+  `followUp` hook) and sends **one** next turn containing any #140 feedback plus
+  the comments. Each comment is marked as a teammate comment with its author,
+  and its body is indented so it can't pose as framing text. On an idle session
+  the comment is sent at once. `comment.delivered` flips the UI badge from
+  "queued" to "sent".
+- **In memory only.** Presence, history and the queue are lost when the host
+  restarts.
+- **Approvals stay owner-only.** Team approvals are sketched in the org
+  contract.
+
+**Web.** `PresenceBar`, `CommentsPanel` (with a comment button on each plan
+step) and attributed teammate prompts on the session page. Names and
+permissions come from `SessionMembersProvider`
+(`apps/web/src/lib/session-members.tsx`). The only implementation today is
+single-user; the org model swaps in its own.
+
+**Compatibility.** `protocolVersion` stays 1. The new variants are dropped
+whole by older peers (`collab.test.ts` checks this against frozen schemas). An
+older host ignores the commands, and the panel then says the host doesn't
+support comments.
+
 ---
 
 ## 9. Failure, recovery & late-join

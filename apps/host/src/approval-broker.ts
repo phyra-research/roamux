@@ -101,6 +101,12 @@ export type ApprovalBrokerOptions = {
   defaultTimeoutMs?: number
   now?: () => number
   log?: (msg: string) => void
+  /**
+   * #141: more text for the same follow-up turn (queued teammate comments).
+   * Taken when the run ends, so the agent gets ONE next turn with feedback +
+   * comments instead of two racing prompts.
+   */
+  followUp?: (sessionId: string) => string | undefined
 }
 
 /** Cap on remembered resolved ids (used only to swallow adapter duplicates). */
@@ -369,13 +375,18 @@ export class ApprovalBroker {
   /** Send queued feedback as the next turn — after the run-ending event is out. */
   private flushFeedback(sessionId: string): void {
     const fb = this.feedback.get(sessionId)
-    if (!fb) return
+    if (!fb && !this.opts.followUp) return
     this.feedback.delete(sessionId)
     setTimeout(() => {
       if (this.disposed) return
+      const parts = [
+        ...(fb ? [feedbackPrompt(fb.summary, fb.text)] : []),
+        ...[this.opts.followUp?.(sessionId)].filter((p): p is string => !!p),
+      ]
+      if (parts.length === 0) return
       const adapter = this.opts.resolveAdapter(sessionId)
-      adapter?.sendPrompt(sessionId, feedbackPrompt(fb.summary, fb.text)).catch((err: Error) => {
-        this.log(`failed to send feedback to ${sessionId}: ${err.message}`)
+      adapter?.sendPrompt(sessionId, parts.join("\n\n---\n\n")).catch((err: Error) => {
+        this.log(`failed to send follow-up to ${sessionId}: ${err.message}`)
       })
     }, 0)
   }

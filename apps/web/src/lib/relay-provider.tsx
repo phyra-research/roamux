@@ -36,6 +36,8 @@ type RelayContextValue = {
   retryCommand: (id: string) => void
   /** Connect to an account host's Ably channel (signed-in flow). */
   connectToHost: (channel: string) => void
+  /** #141: this tab's presence id ("" until the client exists). */
+  viewerId: string
 }
 
 const RelayContext = createContext<RelayContextValue | null>(null)
@@ -109,8 +111,9 @@ export function RelayProvider({ children }: { children: ReactNode }) {
       sendCommandOptimistic,
       retryCommand,
       connectToHost,
+      viewerId: client?.viewerId ?? "",
     }),
-    [state, pair, unpair, sendCommand, sendCommandOptimistic, retryCommand, connectToHost],
+    [state, pair, unpair, sendCommand, sendCommandOptimistic, retryCommand, connectToHost, client],
   )
 
   return <RelayContext.Provider value={value}>{children}</RelayContext.Provider>

@@ -34,12 +34,15 @@ export function PermissionCard({
   onRespond,
   pending,
   onRetry,
+  onCommentStep,
 }: {
   permission: PendingPermission
   onRespond: (response: "allow" | "deny", feedback?: string) => void
   /** The in-flight/failed permission.respond command for THIS permission, if any (#111). */
   pending?: PendingCommand
   onRetry: (id: string) => void
+  /** #141: comment on one step of a plan (opens the comments panel anchored to it). */
+  onCommentStep?: (stepIndex: number) => void
 }) {
   const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [feedback, setFeedback] = useState("")
@@ -62,7 +65,7 @@ export function PermissionCard({
       </div>
 
       {permission.action ? (
-        <ActionPreview action={permission.action} />
+        <ActionPreview action={permission.action} onCommentStep={onCommentStep} />
       ) : (
         <p className="font-mono text-body text-text">{permission.description}</p>
       )}
@@ -147,7 +150,13 @@ export function PermissionCard({
   )
 }
 
-function ActionPreview({ action }: { action: ApprovalAction }) {
+function ActionPreview({
+  action,
+  onCommentStep,
+}: {
+  action: ApprovalAction
+  onCommentStep?: ((stepIndex: number) => void) | undefined
+}) {
   switch (action.kind) {
     case "command":
       return (
@@ -170,7 +179,19 @@ function ActionPreview({ action }: { action: ApprovalAction }) {
         <ol className="list-decimal space-y-1 pl-5 text-body text-text">
           {action.steps.map((step, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: plan steps are static + order-stable
-            <li key={i}>{step}</li>
+            <li key={i}>
+              {step}
+              {onCommentStep ? (
+                <button
+                  type="button"
+                  onClick={() => onCommentStep(i)}
+                  className="ml-2 text-caption text-accent underline-offset-2 hover:underline"
+                  aria-label={`Comment on step ${i + 1}`}
+                >
+                  Comment
+                </button>
+              ) : null}
+            </li>
           ))}
         </ol>
       )
