@@ -5,8 +5,9 @@ import { z } from "zod"
  * messages as optional fields (plus one new command / one new event), so the
  * envelope's `protocolVersion` stays 1: per docs/architecture.md a bump marks
  * an explicit breaking change, and none of this breaks a v1 parser — unknown
- * optional fields are stripped by Zod, and new variants are only sent once the
- * peer has advertised them.
+ * optional fields are stripped by Zod, and an unknown new variant is dropped by
+ * the old peer exactly like any other unrecognised frame (no crash, no partial
+ * effect).
  */
 
 /** Hard caps so a preview can never balloon a frame. */

@@ -56,8 +56,9 @@ export const RemoteCommandSchema = z
     }),
     z.object({
       // #140: set this session's checkpoints (pause before plan / file writes /
-      // commands). The host replies with `checkpoints.updated`. Clients only send
-      // this after the host has advertised support via that event.
+      // commands). The host replies with `checkpoints.updated`. An older host
+      // doesn't know this variant and drops the frame (harmless); the UI treats
+      // "no reply" as unsupported.
       type: z.literal("checkpoints.set"),
       sessionId: z.string(),
       checkpoints: CheckpointConfigSchema,
