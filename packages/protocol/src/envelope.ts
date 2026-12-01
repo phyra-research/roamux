@@ -87,12 +87,28 @@ const ProjectsSnapshotSchema = z.object({
   capabilities: HostCapabilitiesSchema,
 })
 
+/**
+ * The host refused a command (#137) — e.g. the max-concurrent-sessions limit
+ * was hit, or it named a session this host doesn't own. Gives the client
+ * something to render instead of a silent drop. Older clients don't know this
+ * kind; their envelope parse fails and the frame is ignored (no crash).
+ */
+export const CommandRejectedSchema = z.object({
+  kind: z.literal("command.rejected"),
+  /** The rejected command's `type`, e.g. "session.create". */
+  command: z.string(),
+  sessionId: z.string().optional(),
+  reason: z.enum(["limit", "unknown_session", "invalid"]),
+  message: z.string(),
+})
+
 export const HostToRelaySchema = z.discriminatedUnion("kind", [
   HostHelloSchema,
   EventMessageSchema,
   SessionsSnapshotSchema,
   HostStateSchema,
   ProjectsSnapshotSchema,
+  CommandRejectedSchema,
 ])
 
 // ── Direction: relay → client (server-originated control) ────────────────────
@@ -121,6 +137,7 @@ export const RelayToClientSchema = z.discriminatedUnion("kind", [
   SessionsSnapshotSchema,
   HostStateSchema,
   ProjectsSnapshotSchema,
+  CommandRejectedSchema,
 ])
 
 // ── Enveloped wire types ─────────────────────────────────────────────────────

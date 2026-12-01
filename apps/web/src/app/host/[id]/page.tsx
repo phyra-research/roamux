@@ -62,6 +62,11 @@ export default function HostPage() {
   }
 
   const sessions = state.sessions
+  // Live load from the host itself (#137). Over an account channel there is
+  // exactly one host in relay state; older hosts don't report a max. The cap
+  // counts sessions the host started (not ones it adopted, e.g. OpenCode history).
+  const hostInfo = state.hosts.length === 1 ? state.hosts[0] : undefined
+  const maxSessions = hostInfo?.maxSessions
 
   return (
     <>
@@ -89,6 +94,13 @@ export default function HostPage() {
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-caption font-semibold uppercase tracking-widest text-text-muted">
             Sessions
+            {sessions.length > 0 ? (
+              <span className="ml-2 font-normal normal-case tracking-normal">
+                {maxSessions && hostInfo
+                  ? `${hostInfo.activeSessions} / ${maxSessions} running`
+                  : `${sessions.length} live`}
+              </span>
+            ) : null}
           </h2>
           {state.status === "connected" && !creating && (
             <button
@@ -122,10 +134,13 @@ export default function HostPage() {
         ) : (
           <ul className="space-y-2">
             {sessions.map((s) => (
-              <li key={s.id}>
+              <li
+                key={s.id}
+                className="flex items-stretch gap-2 rounded-2xl border border-paper-line/60 bg-paper-surface shadow-md shadow-text/10"
+              >
                 <Link
                   href={`/session/${encodeURIComponent(s.id)}`}
-                  className="block rounded-2xl border border-paper-line/60 bg-paper-surface px-4 py-3 shadow-md shadow-text/10 transition-colors active:bg-paper-line"
+                  className="block min-w-0 flex-1 rounded-l-2xl px-4 py-3 transition-colors active:bg-paper-line"
                 >
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -140,6 +155,16 @@ export default function HostPage() {
                     />
                   </div>
                 </Link>
+                {/* Ends just this session — its agent process is stopped and
+                    its slot freed; the others keep running (#137). */}
+                <button
+                  type="button"
+                  onClick={() => sendCommand({ type: "session.close", sessionId: s.id })}
+                  className="shrink-0 px-3 text-caption text-text-muted transition-colors hover:text-error"
+                  aria-label={`End session ${s.title}`}
+                >
+                  End
+                </button>
               </li>
             ))}
           </ul>

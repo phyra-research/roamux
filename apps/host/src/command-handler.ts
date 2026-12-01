@@ -11,27 +11,38 @@ import type { HostSessionManager } from "./host-session-manager.js"
  * types do anything, and session.create is validated (approved project +
  * installed harness) inside the manager. There is no arbitrary-path or
  * arbitrary-command escape hatch (CLAUDE.md §3, Beta §13.2).
+ *
+ * Session-scoped commands route to the harness that owns THAT session (#137);
+ * an unknown sessionId or a full host throws a `SessionRejection`, which the
+ * connection reports back as `command.rejected`.
  */
 export async function handleCommand(
   manager: HostSessionManager,
   command: RemoteCommand,
 ): Promise<HostToRelay[]> {
-  const adapter = manager.primary()
-
   switch (command.type) {
     case "prompt.send": {
-      await adapter?.sendPrompt(command.sessionId, command.text)
+      const adapter = await manager.adapterForSession(command.sessionId)
+      await adapter.sendPrompt(command.sessionId, command.text)
       return []
     }
 
     case "session.abort": {
-      await adapter?.abortSession(command.sessionId)
+      const adapter = await manager.adapterForSession(command.sessionId)
+      await adapter.abortSession(command.sessionId)
       return []
     }
 
     case "permission.respond": {
-      await adapter?.respondToPermission(command.sessionId, command.permissionId, command.response)
+      const adapter = await manager.adapterForSession(command.sessionId)
+      await adapter.respondToPermission(command.sessionId, command.permissionId, command.response)
       return []
+    }
+
+    case "session.close": {
+      await manager.closeSession(command.sessionId)
+      const sessions = await manager.listSessions()
+      return [{ kind: "sessions.snapshot", sessions }]
     }
 
     case "session.create": {
@@ -55,8 +66,8 @@ export async function handleCommand(
       // return them as one diff.snapshot event. An adapter failure (no git, bad
       // session, …) comes back on the same event with `error` set, not as a throw
       // — the UI needs something to render either way.
+      const adapter = await manager.adapterForSession(command.sessionId)
       try {
-        if (!adapter) throw new Error("no harness available")
         const snapshot = await adapter.requestDiff(command.sessionId)
         return [{ kind: "event", event: { type: "diff.snapshot", files: snapshot.files } }]
       } catch (err) {

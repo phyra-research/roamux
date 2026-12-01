@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { useRelay } from "@/lib/relay-provider"
 import type { PendingCommand, PendingCommandKind } from "@/lib/types"
+import { useRouter } from "next/navigation"
 import { use, useEffect, useMemo, useRef, useState } from "react"
 
 const SUGGESTED_PROMPT = "Read README.md and tell me what this project does"
@@ -46,6 +47,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
   const { id } = use(params)
   const sessionId = decodeURIComponent(id)
   const { state, sendCommand, sendCommandOptimistic, retryCommand } = useRelay()
+  const router = useRouter()
   const [text, setText] = useState("")
   const streamEndRef = useRef<HTMLDivElement>(null)
 
@@ -231,6 +233,20 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
           loading={abortPending?.status === "pending"}
         >
           Stop
+        </Button>
+        {/* Ends the session for good (#137): stops its agent process and frees
+            the slot. Other sessions on the host are unaffected. */}
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-full"
+          onClick={() => {
+            sendCommand({ type: "session.close", sessionId })
+            router.back()
+          }}
+          disabled={state.status !== "connected" || !session}
+        >
+          End session
         </Button>
         {abortPending?.status === "failed" ? (
           <div className="flex items-center justify-between gap-2">

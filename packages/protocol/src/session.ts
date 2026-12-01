@@ -45,6 +45,8 @@ export const HostInfoSchema = z.object({
   online: z.boolean(),
   adapter: z.string(),
   activeSessions: z.number().int().nonnegative().default(0),
+  /** The host's max concurrent sessions (#137). Optional: older hosts omit it. */
+  maxSessions: z.number().int().positive().optional(),
 })
 
 export type HostInfo = z.infer<typeof HostInfoSchema>
