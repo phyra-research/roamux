@@ -1,4 +1,11 @@
 import { z } from "zod"
+import {
+  ApprovalActionSchema,
+  CheckpointConfigSchema,
+  CheckpointKindSchema,
+  FeedbackSchema,
+  ResolutionReasonSchema,
+} from "./approval.js"
 import { ChangedFileSchema } from "./diff.js"
 
 /**
@@ -54,11 +61,27 @@ export const AgentEventSchema = z.discriminatedUnion("type", [
     description: z.string(),
     tool: z.string().optional(),
     input: z.unknown().optional(),
+    // #140 (optional, so v1 clients still parse): the concrete, host-redacted
+    // action; which checkpoint triggered the pause (absent for runtime-native
+    // permission prompts); and when the host will auto-deny it.
+    action: ApprovalActionSchema.optional(),
+    checkpoint: CheckpointKindSchema.optional(),
+    expiresAt: z.number().optional(),
   }),
   z.object({
     type: z.literal("permission.resolved"),
     permissionId: z.string(),
+    // Stays allow|deny so v1 clients parse it; feedback is a deny + text.
     response: z.enum(["allow", "deny"]),
+    feedback: FeedbackSchema.optional(),
+    reason: ResolutionReasonSchema.optional(),
+  }),
+  z.object({
+    // #140: the session's current checkpoint config. `supported: false` means
+    // this session's harness can't enforce checkpoints (UI hides the toggles).
+    type: z.literal("checkpoints.updated"),
+    checkpoints: CheckpointConfigSchema,
+    supported: z.boolean(),
   }),
   z.object({
     type: z.literal("agent.waiting"),

@@ -1,3 +1,4 @@
+export * from "./approval.js"
 export * from "./commands.js"
 export * from "./diff.js"
 export * from "./events.js"

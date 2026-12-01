@@ -69,6 +69,21 @@ export async function handleCommand(
       }
     }
 
+    case "checkpoints.set": {
+      // Wired to the approval broker in a follow-up commit; until then the host
+      // reports that it can't enforce checkpoints.
+      return [
+        {
+          kind: "event",
+          event: {
+            type: "checkpoints.updated",
+            checkpoints: command.checkpoints,
+            supported: false,
+          },
+        },
+      ]
+    }
+
     case "projects.list": {
       const capabilities = await manager.capabilities()
       return [{ kind: "projects.snapshot", capabilities }]
