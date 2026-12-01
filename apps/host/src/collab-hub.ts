@@ -254,8 +254,12 @@ export class CollabHub {
     this.opts.emit(sessionId, { type: "presence.snapshot", members: this.members(sessionId) })
   }
 
-  private labelFor(sessionId: string, userId: string): string {
-    for (const v of this.viewers.get(sessionId)?.values() ?? []) {
+  /** The posting tab's own label first, then any of the user's tabs, then a default. */
+  private labelFor(sessionId: string, userId: string, viewerId?: string): string {
+    const session = this.viewers.get(sessionId)
+    const own = viewerId ? session?.get(`${userId}:${viewerId}`) : undefined
+    if (own) return own.label
+    for (const v of session?.values() ?? []) {
       if (v.userId === userId) return v.label
     }
     return defaultLabel(userId)
@@ -289,7 +293,7 @@ export class CollabHub {
       userId,
       label: cmd.label
         ? cleanLabel(this.redactor.text(cmd.label))
-        : this.labelFor(sessionId, userId),
+        : this.labelFor(sessionId, userId, cmd.viewerId),
     }
     const anchor: CommentAnchor = cmd.anchor ?? { kind: "session" }
 
