@@ -16,6 +16,7 @@ import {
   serialize,
 } from "@openremote/protocol"
 import type { RealtimeCtor } from "@openremote/protocol"
+import { type CollabState, EMPTY_COLLAB, applyCollabEvent, isCollabEvent } from "./collab-state"
 import type {
   ConnectionStatus,
   DiffView,
@@ -59,7 +60,7 @@ export type RelayState = {
   capabilities: HostCapabilities | null
   /** id → optimistically-tracked command (#111), across all sessions. */
   pendingCommands: Record<string, PendingCommand>
-}
+} & CollabState
 
 const EMPTY: RelayState = {
   status: "disconnected",
@@ -73,6 +74,7 @@ const EMPTY: RelayState = {
   diffs: {},
   capabilities: null,
   pendingCommands: {},
+  ...EMPTY_COLLAB,
 }
 
 /** The initial (pre-connect) snapshot, exported for the provider's fallback. */
@@ -94,6 +96,13 @@ export class RelayClient {
   private wantConnected = false
   /** id → timeout handle, so a resolved/retried command's stale timeout never fires. */
   private pendingTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  /**
+   * #141: this tab's presence id. In memory on purpose — unlike the
+   * localStorage deviceId it is unique per tab, so two tabs show as two viewers.
+   */
+  readonly viewerId = `tab_${newId().replace(/-/g, "").slice(0, 16)}`
+  /** Envelope ids this tab sent recently, so the host's prompt echo of our own send is skipped. */
+  private sentIds = new Set<string>()
 
   constructor(private readonly config: ClientTransportConfig) {
     this.clientId = readClientId()
@@ -173,6 +182,7 @@ export class RelayClient {
       permissions: {},
       checkpoints: {},
       diffs: {},
+      ...EMPTY_COLLAB,
     })
     this.connect()
   }
@@ -277,9 +287,11 @@ export class RelayClient {
       text: opts.text,
     }
     this.setPendingCommand(pending)
-    const sent = this.send({ kind: "command", command })
-    if (sent) this.armTimeout(id)
-    else this.setPendingCommand({ ...pending, status: "failed" })
+    const messageId = this.send({ kind: "command", command })
+    if (messageId) {
+      this.setPendingCommand({ ...pending, messageId })
+      this.armTimeout(id)
+    } else this.setPendingCommand({ ...pending, status: "failed" })
     return id
   }
 
@@ -289,9 +301,11 @@ export class RelayClient {
     if (!existing || existing.status !== "failed") return
     const retried: PendingCommand = { ...existing, status: "pending", createdAt: Date.now() }
     this.setPendingCommand(retried)
-    const sent = this.send({ kind: "command", command: existing.command })
-    if (sent) this.armTimeout(id)
-    else this.setPendingCommand({ ...retried, status: "failed" })
+    const messageId = this.send({ kind: "command", command: existing.command })
+    if (messageId) {
+      this.setPendingCommand({ ...retried, messageId })
+      this.armTimeout(id)
+    } else this.setPendingCommand({ ...retried, status: "failed" })
   }
 
   private setPendingCommand(pending: PendingCommand): void {
@@ -341,9 +355,10 @@ export class RelayClient {
     }
   }
 
+  /** Returns the envelope messageId, or null if nothing was sent. */
   private send(
     message: { kind: "client.hello"; token: string } | { kind: "command"; command: RemoteCommand },
-  ): boolean {
+  ): string | null {
     if (!this.transport?.isOpen) {
       // Silent command loss is a recurring source of "nothing happened" bugs —
       // e.g. a page that never opened a connection (a refreshed /session/[id]).
@@ -352,11 +367,16 @@ export class RelayClient {
         "[relay] not connected — dropped outbound",
         message.kind === "command" ? message.command.type : message.kind,
       )
-      return false
+      return null
     }
     const env = createEnvelope(message, { deviceId: this.clientId })
     this.transport.send(serialize(env))
-    return true
+    this.sentIds.add(env.messageId)
+    if (this.sentIds.size > 500) {
+      const oldest = this.sentIds.values().next().value
+      if (oldest !== undefined) this.sentIds.delete(oldest)
+    }
+    return env.messageId
   }
 
   // ── inbound handling ─────────────────────────────────────────────────────────
@@ -410,6 +430,12 @@ export class RelayClient {
     event: AgentEvent,
   ): void {
     if (!sessionId) return
+
+    // #141 presence / comments / prompt echoes: collaboration state, not timeline.
+    if (isCollabEvent(event)) {
+      this.applyCollab(sessionId, event)
+      return
+    }
 
     // Any event for this session is evidence the host is alive and acting —
     // the closest thing to an "ack" a pending prompt.send gets (#111).
@@ -491,6 +517,40 @@ export class RelayClient {
     timelines[sessionId] = list
     this.updateSessionStatus(sessionId, event)
     this.set({ timelines, streaming, permissions })
+  }
+
+  private applyCollab(sessionId: string, event: AgentEvent): void {
+    const next = applyCollabEvent(
+      this.state,
+      sessionId,
+      event,
+      (commandId) => this.sentIds.has(commandId),
+      Date.now(),
+    )
+    this.set({
+      presence: next.presence,
+      comments: next.comments,
+      teammatePrompts: next.teammatePrompts,
+      collabSupported: next.collabSupported,
+    })
+    // Our own prompt echoed back is a real confirmation that the host took it.
+    if (event.type === "prompt.echo" && this.sentIds.has(event.commandId)) {
+      this.confirmPending(sessionId, "prompt")
+    }
+    // A comment we posted came back: the host accepted it (id = c_{messageId}).
+    if (event.type === "comment.added") {
+      for (const cmd of Object.values(this.state.pendingCommands)) {
+        if (
+          cmd.kind === "comment" &&
+          cmd.status === "pending" &&
+          cmd.messageId &&
+          event.comment.id === `c_${cmd.messageId}`
+        ) {
+          this.clearTimeoutFor(cmd.id)
+          this.setPendingCommand({ ...cmd, status: "confirmed" })
+        }
+      }
+    }
   }
 
   private updateSessionStatus(sessionId: string, event: AgentEvent): void {

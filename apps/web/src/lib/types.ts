@@ -46,7 +46,7 @@ export type SessionCheckpoints = {
   supported: boolean
 }
 
-export type PendingCommandKind = "prompt" | "abort" | "permission" | "checkpoints"
+export type PendingCommandKind = "prompt" | "abort" | "permission" | "checkpoints" | "comment"
 export type PendingCommandStatus = "pending" | "confirmed" | "failed"
 
 /**
@@ -64,4 +64,6 @@ export type PendingCommand = {
   createdAt: number
   /** Only meaningful for kind "prompt" — the text to echo in the timeline. */
   text?: string
+  /** Envelope messageId of the latest send (#141: the host keys echoes/comments by it). */
+  messageId?: string
 }
