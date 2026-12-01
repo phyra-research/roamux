@@ -318,6 +318,7 @@ function printHelp(): void {
     DEFAULT_PROJECT_PATH=<dir>    Project the agent works on (default: current dir)
     AGENT_ADAPTER=opencode|mock   Which agent runtime (default: opencode)
     HOST_NAME=<name>              Display name for this machine
+    APPROVAL_TIMEOUT_MS=<ms>      Auto-deny unanswered approvals after this (default 10 min)
 
   Quick start:
     1) roamux login           # approve in your browser

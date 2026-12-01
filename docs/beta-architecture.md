@@ -203,14 +203,16 @@ The routing header (`protocolVersion`, `hostId`, `sessionId`, `messageId`) stays
 
 ### 5.2 Commands (the entire remote-control surface)
 
-`prompt.send` · `session.create(projectId, harnessType, initialPrompt)` ·
-`run.cancel` · `permission.respond` · `session.refresh` · `diff.request`.
+`prompt.send` · `session.create(projectId, harnessType, initialPrompt, checkpoints?)` ·
+`run.cancel` · `permission.respond(allow|deny, feedback?)` · `checkpoints.set` ·
+`session.refresh` · `diff.request`.
 
 ### 5.3 Events
 
 `host.status` · `session.started` · `run.started` · `assistant.delta` ·
 `assistant.message` · `tool.started`/`tool.completed` · `file.changed` ·
-`permission.requested` · `run.completed`/`run.failed` · `session.snapshot`.
+`permission.requested` · `permission.resolved` · `checkpoints.updated` ·
+`run.completed`/`run.failed` · `session.snapshot`.
 
 ### 5.4 Channels (Ably) — host control vs session activity
 
@@ -306,6 +308,69 @@ sequenceDiagram
 The permission object carries a stable `permissionId`, human-readable
 description, tool/action class, and **sanitized** structured input. The phone
 never sends arbitrary shell text as an approval.
+
+### 8.1 Structured approvals & checkpoints (#140)
+
+**What the user sees.** `permission.requested` carries an optional `action`:
+`command {command}`, `file_edit {path, diff}`, `plan {steps}`, or
+`other {summary}`. It also carries `checkpoint` (`plan | file_write | command`)
+when a roamux checkpoint caused the pause, and `expiresAt`. Paths are
+project-relative. Every string, including the legacy `input`, is **redacted on
+the host** before it is sent (`apps/host/src/redact.ts`). Redaction covers
+secret-named `NAME=value`, auth headers, `--token`-style flags, URL credentials,
+known token formats, PEM keys, and the literal values of the host's own
+secret-named env vars. It is a best-effort safety net, not a guarantee.
+
+**What the user can answer.** `permission.respond` is `allow`, `deny`, or
+`deny` + `feedback` ("do X instead", ≤ 4000 chars). Feedback is not a third
+response value. It declines the action, and once the current run ends the host
+sends the text to the agent as its **next turn**:
+`ApprovalBroker.flushFeedback` calls `adapter.sendPrompt`. This works for every
+harness without changing it. `permission.resolved` echoes `feedback` and a
+`reason`: `user | timeout | session_stopped`.
+
+**Checkpoints.** `checkpoints.set {plan, fileWrite, command, timeoutMs?}` (also
+optional on `session.create`) is per session and off by default. The host
+replies `checkpoints.updated {checkpoints, supported}`. Enforcement lives in
+the adapter via the optional `HarnessAdapter.setCheckpoints`:
+
+| Harness | Checkpoints | Structured preview |
+|---|---|---|
+| Mock | enforced (plan / file write / command) | yes |
+| OpenCode | not yet → `supported: false` | yes (bash command, edit diff) |
+| Claude Code, Codex | `supported: false` (no approval bridge) | n/a |
+
+**Never hangs.** The host-side `ApprovalBroker` (keyed by `sessionId`) owns
+every pending approval:
+- An approval left unanswered is auto-denied after `APPROVAL_TIMEOUT_MS`
+  (default 10 min, clamped 10 s–1 h; per-session `timeoutMs` overrides it),
+  with `reason: "timeout"`.
+- `session.abort`, the end of a run, and host shutdown settle any pending
+  approvals as `session_stopped`.
+- A stale, duplicate or cross-session `permissionId` is rejected.
+
+**Who may answer.** Approval responses and `checkpoints.set` go through a
+per-transport policy. The sender comes from `FrameMeta.senderId`, the Ably
+`clientId` that Ably stamps from the publisher's token, never from the frame
+itself.
+
+| Host | Policy |
+|---|---|
+| Linked Ably host (`roamux login`) | `client:{ownerUserId}` (browser), `mcp:{ownerUserId}` (owner's MCP), or unidentified (server-side key holder) |
+| Unlinked Ably pairing channel | **rejected**: every signed-in user can reach `openremote:pair:*`. Approvals time out to deny; link the host to approve remotely. |
+| WS relay on loopback | allowed (local dev) |
+| WS relay off loopback | **rejected**: any pairing-token holder could answer |
+
+**Compatibility.** `protocolVersion` stays **1**. `docs/architecture.md` defines
+a bump as an explicit breaking change, and nothing here breaks a v1 parser:
+- New fields are optional, so an older peer's Zod strips them.
+- `permission.resolved.response` is still `allow|deny`.
+- An old host receiving `deny + feedback` just denies.
+- An old host drops the unknown `checkpoints.set` frame, and the UI shows "not
+  supported".
+
+`packages/protocol/src/approval.test.ts` checks each new shape against frozen
+v1 schemas.
 
 ---
 
