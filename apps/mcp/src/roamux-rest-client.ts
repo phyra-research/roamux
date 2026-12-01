@@ -182,12 +182,14 @@ export class RoamuxRestClient {
     sessionId: string,
     permissionId: string,
     response: "allow" | "deny",
+    feedback?: string,
   ): Promise<AgentEvent[]> {
     const msgs = await this.sendAndDrain(sessionChannel(hostId, sessionId, this.userId), {
       type: "permission.respond",
       sessionId,
       permissionId,
       response,
+      ...(feedback ? { feedback } : {}),
     })
     return eventsOf(msgs)
   }

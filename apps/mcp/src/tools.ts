@@ -98,21 +98,35 @@ export const TOOLS: ToolDef[] = [
   {
     name: "roamux_respond_permission",
     description:
-      "Approve or deny a permission the agent is waiting on (e.g. a file edit or command). Use the permissionId from a 'permission.requested' activity event.",
+      "Approve or deny a permission the agent is waiting on (e.g. a file edit or command). Use the permissionId from a 'permission.requested' activity event; its `action` field shows exactly what will run or change. To push back instead of a bare deny, pass response 'deny' with `feedback` (\"do X instead\"): the agent gets that text as its next instruction.",
     inputSchema: z.object({
       hostId,
       sessionId,
       permissionId: z.string().describe("The permissionId from the permission.requested event."),
       response: z.enum(["allow", "deny"]),
+      feedback: z
+        .string()
+        .trim()
+        .min(1)
+        .max(4000)
+        .optional()
+        .describe(
+          "Only with response 'deny': corrective instruction routed into the agent's next turn.",
+        ),
     }),
-    handle: async (c, a) =>
-      ok(
+    handle: async (c, a) => {
+      if (a.feedback !== undefined && a.response !== "deny") {
+        throw new Error("feedback is only valid with response 'deny'")
+      }
+      return ok(
         await c.respondPermission(
           a.hostId as string,
           a.sessionId as string,
           a.permissionId as string,
           a.response as "allow" | "deny",
+          a.feedback as string | undefined,
         ),
-      ),
+      )
+    },
   },
 ]

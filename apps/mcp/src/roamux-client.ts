@@ -224,6 +224,7 @@ export class RoamuxClient {
     sessionId: string,
     permissionId: string,
     response: "allow" | "deny",
+    feedback?: string,
   ): Promise<AgentEvent[]> {
     const channel = sessionChannel(hostId, sessionId, this.userId)
     const msgs = await this.sendAndCollect(channel, {
@@ -231,6 +232,7 @@ export class RoamuxClient {
       sessionId,
       permissionId,
       response,
+      ...(feedback ? { feedback } : {}),
     })
     return eventsOf(msgs)
   }
