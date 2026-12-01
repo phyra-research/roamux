@@ -36,3 +36,18 @@ export function sessionChannel(
 export function pairingChannel(token: string): string {
   return `${NS}:pair:${token}`
 }
+
+/**
+ * The ONLY channels a host-scoped Ably token may touch: this host's control and
+ * session channels, under its owner (#139). Used by the API when it mints a
+ * host token, so a token leaked from a cloud sandbox can't reach any other host
+ * or user.
+ */
+export function hostChannelScope(hostId: string, userId: string): string {
+  return `${NS}:user:${userId}:host:${hostId}:*`
+}
+
+/** Ably clientId for a host authenticating with a host-scoped token. */
+export function hostClientId(hostId: string): string {
+  return `host:${hostId}`
+}

@@ -3,6 +3,15 @@ import { resolve } from "node:path"
 
 export type AdapterKind = "mock" | "opencode" | "claude-code" | "codex"
 export type TransportKind = "ws" | "ably"
+/** `key` = Ably API key (dev/self-host, laptops today); `host-token` = scoped token from the API. */
+export type AblyAuthKind = "key" | "host-token"
+
+/**
+ * A host credential given via env instead of `roamux login`. Provisioned cloud
+ * hosts (#139) get it from the provider's secret store and can't run the
+ * interactive device flow.
+ */
+export type EnvAccount = { apiUrl: string; hostId: string; hostSecret: string; userId: string }
 
 export type HostConfig = {
   relayUrl: string
@@ -19,6 +28,12 @@ export type HostConfig = {
   ablyApiKey: string | undefined
   /** Max concurrently live agent sessions on this host (HOST_MAX_SESSIONS, #137). */
   maxSessions: number
+  /** How the host authenticates to Ably (ABLY_AUTH). */
+  ablyAuth: AblyAuthKind
+  /** Non-interactive account from ROAMUX_HOST_ID/SECRET/USER_ID/API_URL, if set. */
+  envAccount: EnvAccount | undefined
+  /** Fixed pairing token (HOST_PAIRING_TOKEN) for the local relay path, if set. */
+  pairingToken: string | undefined
 }
 
 import { homedir } from "node:os"
@@ -48,8 +63,15 @@ export function loadConfig(): HostConfig {
   if (transport !== "ws" && transport !== "ably") {
     throw new Error(`TRANSPORT must be "ws" or "ably", got "${transport}"`)
   }
-  const ablyApiKey = env("ABLY_API_KEY") ?? BAKED_ABLY_KEY
-  if (transport === "ably" && !ablyApiKey) {
+  const ablyAuth = (env("ABLY_AUTH") ?? "key") as AblyAuthKind
+  if (ablyAuth !== "key" && ablyAuth !== "host-token") {
+    throw new Error(`ABLY_AUTH must be "key" or "host-token", got "${ablyAuth}"`)
+  }
+  const envAccount = loadEnvAccount()
+  // host-token: never touch an Ably API key (not even a baked one). The host
+  // only ever holds a token scoped to its own user+host channels (#139).
+  const ablyApiKey = ablyAuth === "host-token" ? undefined : (env("ABLY_API_KEY") ?? BAKED_ABLY_KEY)
+  if (transport === "ably" && ablyAuth === "key" && !ablyApiKey) {
     throw new Error("TRANSPORT=ably requires ABLY_API_KEY (or a packaged build)")
   }
   const maxSessions = Number(env("HOST_MAX_SESSIONS") ?? DEFAULT_MAX_SESSIONS)
@@ -73,5 +95,21 @@ export function loadConfig(): HostConfig {
     transport,
     ablyApiKey,
     maxSessions,
+    ablyAuth,
+    envAccount,
+    pairingToken: env("HOST_PAIRING_TOKEN"),
   }
+}
+
+const ACCOUNT_VARS = ["ROAMUX_HOST_ID", "ROAMUX_HOST_SECRET", "ROAMUX_USER_ID", "ROAMUX_API_URL"]
+
+/** All four ROAMUX_* account vars, or none. A partial set is a config error. */
+function loadEnvAccount(): EnvAccount | undefined {
+  const [hostId, hostSecret, userId, apiUrl] = ACCOUNT_VARS.map(env)
+  if (!hostId && !hostSecret && !userId && !apiUrl) return undefined
+  if (!hostId || !hostSecret || !userId || !apiUrl) {
+    const missing = ACCOUNT_VARS.filter((n) => !env(n)).join(", ")
+    throw new Error(`incomplete host account in env, missing: ${missing}`)
+  }
+  return { hostId, hostSecret, userId, apiUrl }
 }
