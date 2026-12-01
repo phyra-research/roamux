@@ -117,4 +117,36 @@ describe("MockAgentAdapter", () => {
     expect(types).toContain("agent.completed")
     await a.stop()
   })
+
+  test("closeSession stops only that session's run and forgets it (#137)", async () => {
+    const a = new MockAgentAdapter({ seedSession: false, stepMs: 30 })
+    const s1 = await a.createSession("/tmp/one")
+    const s2 = await a.createSession("/tmp/two")
+    await a.sendPrompt(s1.id, "long task")
+    await a.sendPrompt(s2.id, "long task")
+    await new Promise((r) => setTimeout(r, 40))
+    await a.closeSession(s1.id)
+    expect(a.isRunning(s1.id)).toBe(false)
+    expect(a.isRunning(s2.id)).toBe(true)
+    expect((await a.listSessions()).map((s) => s.id)).toEqual([s2.id])
+    await a.stop()
+  })
+
+  test('"crash" in the prompt simulates the agent process dying mid-run', async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 5 })
+    const collected = collectUntil(a, (t) => t.includes("agent.failed"))
+    await a.sendPrompt("mock-session-1", "please crash")
+    const events = await collected
+    const failed = events.find((e) => e.event.type === "agent.failed")
+    expect(JSON.stringify(failed?.event)).toContain("crash")
+    expect(events.some((e) => e.event.type === "assistant.message")).toBe(false)
+    expect((await a.listSessions())[0]?.status).toBe("error")
+    await a.stop()
+  })
+
+  test("id override lets two mock harnesses coexist", () => {
+    const a = new MockAgentAdapter({ id: "mock-2" })
+    expect(a.id).toBe("mock-2")
+    expect(a.name).toBe("mock-2")
+  })
 })
