@@ -342,7 +342,11 @@ export class HostSessionManager {
     const worktree = this.worktrees?.info(session.id)
     if (!worktree) return { ...session }
     const { projectPath: _hostPath, ...rest } = session
-    return { ...rest, worktree }
+    // Harnesses title a session after its cwd — here the worktree's random
+    // folder name — so show the project's label instead.
+    const projectId = this.worktrees?.projectOf(session.id)
+    const label = this.store.listApprovedProjects().find((p) => p.id === projectId)?.label
+    return { ...rest, ...(label ? { title: label } : {}), worktree }
   }
 
   /** Remove (or keep, if dirty) the session's worktree and announce the end. */

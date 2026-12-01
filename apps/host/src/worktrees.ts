@@ -191,6 +191,11 @@ export class WorktreeManager {
     return rec ? { branch: rec.branch, base: baseLabel(rec) } : undefined
   }
 
+  /** The approved project a worktree session belongs to. */
+  projectOf(sessionId: string): string | undefined {
+    return this.bySession.get(sessionId)?.projectId
+  }
+
   /** The session's changes: its worktree (committed + not) vs the base commit. */
   diff(sessionId: string): WorktreeDiff | undefined {
     const rec = this.bySession.get(sessionId)

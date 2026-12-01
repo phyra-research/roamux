@@ -89,6 +89,7 @@ describe("per-session worktrees (#138)", () => {
     expect(b.worktree?.branch).toMatch(/^roamux\/s-[0-9a-f]{8}$/)
     expect(a.worktree?.branch).not.toBe(b.worktree?.branch)
     expect(a.worktree?.base).toMatch(/^main@[0-9a-f]{7}$/)
+    expect(a.title).toBe("p") // the project label, not the worktree folder name
     // No absolute host path on the wire.
     expect(a.projectPath).toBeUndefined()
     expect(JSON.stringify(await c.manager.listSessions())).not.toContain(c.root)
