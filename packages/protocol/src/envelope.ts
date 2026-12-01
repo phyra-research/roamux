@@ -102,6 +102,20 @@ export const CommandRejectedSchema = z.object({
   message: z.string(),
 })
 
+/**
+ * A session ended (#138). Says what happened to its worktree, so a kept dirty
+ * worktree is never silent: `worktree: "kept"` means uncommitted changes are
+ * still on disk on `branch`. Older clients ignore this kind (parse fails).
+ */
+export const SessionClosedSchema = z.object({
+  kind: z.literal("session.closed"),
+  sessionId: z.string(),
+  branch: z.string().optional(),
+  worktree: z.enum(["removed", "kept"]).optional(),
+  uncommittedFiles: z.number().int().nonnegative().optional(),
+  message: z.string(),
+})
+
 export const HostToRelaySchema = z.discriminatedUnion("kind", [
   HostHelloSchema,
   EventMessageSchema,
@@ -109,6 +123,7 @@ export const HostToRelaySchema = z.discriminatedUnion("kind", [
   HostStateSchema,
   ProjectsSnapshotSchema,
   CommandRejectedSchema,
+  SessionClosedSchema,
 ])
 
 // ── Direction: relay → client (server-originated control) ────────────────────
@@ -138,6 +153,7 @@ export const RelayToClientSchema = z.discriminatedUnion("kind", [
   HostStateSchema,
   ProjectsSnapshotSchema,
   CommandRejectedSchema,
+  SessionClosedSchema,
 ])
 
 // ── Enveloped wire types ─────────────────────────────────────────────────────

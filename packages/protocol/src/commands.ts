@@ -30,6 +30,11 @@ export const RemoteCommandSchema = z.discriminatedUnion("type", [
     projectId: z.string(),
     harnessType: z.string(),
     initialPrompt: z.string().optional(),
+    // Run the session in its own git worktree on a fresh branch (#138). Opt-in;
+    // only offered for projects whose ProjectInfo says `worktrees: true`, so a
+    // new client never sends it to an old host (which would strip it and run in
+    // the main checkout).
+    worktree: z.boolean().optional(),
   }),
   z.object({
     // Ask the host to (re)send its current session list. Cheap, idempotent.
