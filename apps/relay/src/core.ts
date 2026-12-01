@@ -111,7 +111,8 @@ export class RelayCore {
       msg.kind === "event" ||
       msg.kind === "sessions.snapshot" ||
       msg.kind === "projects.snapshot" ||
-      msg.kind === "command.rejected"
+      msg.kind === "command.rejected" ||
+      msg.kind === "session.closed"
     ) {
       this.forwardToClientsOf(host.token, raw)
     }
