@@ -294,6 +294,51 @@ only messages the host wrote itself, never raw harness errors) and optional
 `HostInfo.maxSessions`. Older peers stay safe. An unknown `kind` or command fails
 `parseWith` and the frame is dropped, and an old host simply ignores `session.close`.
 
+### 6.2 Per-session git worktrees (#138, as built)
+
+A session can run in **its own git worktree on its own branch**, so parallel sessions
+on one repo don't share files and each one has a clean diff. It is opt-in per session
+(the New Session **Isolated branch** toggle → `session.create { worktree: true }`).
+
+- **Where.** `WorktreeManager` (`apps/host/src/worktrees.ts`) creates
+  `<HOST_WORKTREE_DIR>/<projectId>/<key>` (default `~/.roamux/worktrees`) with
+  `git worktree add -b roamux/s-<key> <dir> <HEAD sha>`. `<key>` is 8 random hex chars.
+  The folder must be outside every approved repo. A project that overlaps it, isn't a
+  git repo, or has no commits advertises `ProjectInfo.worktrees: false` and refuses
+  `worktree: true`. With several approved repos (`HOST_PROJECTS`), each session's
+  worktree comes from its own project's repo. A project approved at a subdirectory
+  runs the agent in the same subdirectory of the worktree.
+- **Base.** The branch is cut from the main checkout's **HEAD commit**, so uncommitted
+  changes in your checkout are *not* in the worktree. Commit them first if the agent
+  needs them.
+- **Diff.** `diff.request` for a worktree session is computed by the host: the
+  worktree (commits on the branch, uncommitted edits and untracked files) against the
+  base commit. `diff.snapshot` carries `branch` and `base` (e.g. `main@1a2b3c4`).
+- **Teardown.** When the session ends (`session.close`, a harness crash, or host
+  shutdown), the host waits for the agent to exit, then runs `git status`. A clean
+  worktree is removed with `git worktree remove` (no `--force`), and **the branch
+  is kept**. A worktree with uncommitted changes is **never deleted**: it stays on
+  disk, and the client gets `session.closed { worktree: "kept", branch, uncommittedFiles }`,
+  which the UI shows. Commit it on the branch or delete it by hand.
+- **Prune on start.** No session survives a restart, so the host re-checks every
+  recorded worktree at startup with the same rule (clean → removed, dirty → kept and
+  logged) and runs `git worktree prune` for folders deleted by hand.
+- **Safety.** Only argv `execFile` git runs, and no client input reaches argv or a
+  path: projects resolve through the approved table, and keys and branches are
+  host-generated and re-checked. Every worktree path is asserted to be under the root.
+  `worktree add/remove/prune` are serialized per repo (git's index and ref locks). The
+  host never pushes, never uses `--force`, never stashes or checks out in the main
+  repo, and never touches any branch other than the session's own. The one deletion
+  is `git branch -d` of a just-created branch whose harness failed to start.
+- **Wire.** All additions are optional v1 fields: `session.create.worktree`,
+  `ProjectInfo.worktrees`, `AgentSession.worktree { branch, base }`,
+  `diff.snapshot.branch/base` and the new `session.closed` kind. A worktree session's
+  `projectPath` is dropped, so no absolute host path is sent. Old clients strip the
+  fields and drop the unknown kind. New clients only offer the toggle when the host
+  advertises it, so an old host is never asked for a worktree it would silently ignore.
+- **Accumulation.** Kept worktrees and `roamux/s-*` branches pile up until you delete
+  them (`git worktree remove`, `git branch -d`). A cleanup command is a follow-up.
+
 ---
 
 ## 7. Create-a-session flow
