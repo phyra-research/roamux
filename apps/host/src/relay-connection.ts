@@ -9,7 +9,11 @@ import {
   serialize,
 } from "@openremote/protocol"
 import { handleCommand } from "./command-handler.js"
-import { type HostSessionManager, SessionRejection } from "./host-session-manager.js"
+import {
+  type HostSessionManager,
+  type SessionEnded,
+  SessionRejection,
+} from "./host-session-manager.js"
 import { IdempotencyCache } from "./idempotency-cache.js"
 import { RunTracker } from "./run-tracker.js"
 import type { HostStore } from "./store.js"
@@ -55,6 +59,7 @@ export class RelayConnection {
     this.unsubscribe.push(
       opts.manager.onSessionsChanged(() => this.scheduleSnapshot()),
       opts.manager.onSessionClosed((id) => this.runTracker.forget(id)),
+      opts.manager.onSessionEnded((ended) => this.send(sessionClosedMessage(ended))),
     )
     const url = `${this.opts.relayUrl.replace(/\/$/, "")}/host`
     this.transport = (opts.createTransport ?? ((u) => new WebSocketTransport({ url: u })))(url)
@@ -196,5 +201,24 @@ export class RelayConnection {
         }
       }
     })()
+  }
+}
+
+/** `session.closed` for clients: what became of the session's worktree (#138). */
+export function sessionClosedMessage(ended: SessionEnded): HostToRelay {
+  const wt = ended.worktree
+  if (!wt) return { kind: "session.closed", sessionId: ended.sessionId, message: "Session ended." }
+  return {
+    kind: "session.closed",
+    sessionId: ended.sessionId,
+    branch: wt.branch,
+    worktree: wt.worktree,
+    uncommittedFiles: wt.uncommittedFiles,
+    message:
+      wt.worktree === "removed"
+        ? `Session ended. Its worktree was removed; branch ${wt.branch} is kept.`
+        : `Session ended. Its worktree was kept because it has uncommitted changes${
+            wt.uncommittedFiles ? ` (${wt.uncommittedFiles} file(s))` : ""
+          } — commit them on branch ${wt.branch} or discard them by hand.`,
   }
 }

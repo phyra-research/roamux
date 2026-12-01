@@ -51,6 +51,7 @@ export async function handleCommand(
         projectId: command.projectId,
         harnessType: command.harnessType,
         initialPrompt: command.initialPrompt,
+        worktree: command.worktree,
       })
       const sessions = await manager.listSessions()
       return [{ kind: "sessions.snapshot", sessions }]
@@ -67,6 +68,13 @@ export async function handleCommand(
       // session, …) comes back on the same event with `error` set, not as a throw
       // — the UI needs something to render either way.
       const adapter = await manager.adapterForSession(command.sessionId)
+      // Worktree sessions (#138): the host diffs the session's own worktree
+      // against its base commit — isolated from every other session.
+      const wt = manager.worktreeDiff(command.sessionId)
+      if (wt) {
+        const { files, branch, base } = wt
+        return [{ kind: "event", event: { type: "diff.snapshot", files, branch, base } }]
+      }
       try {
         const snapshot = await adapter.requestDiff(command.sessionId)
         return [{ kind: "event", event: { type: "diff.snapshot", files: snapshot.files } }]

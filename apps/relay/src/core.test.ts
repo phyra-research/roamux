@@ -167,3 +167,29 @@ describe("RelayCore pairing + routing", () => {
     expect(client.lastKind()).toBe("ack") // nack with error
   })
 })
+
+describe("RelayCore worktrees (#138)", () => {
+  test("session.closed reaches the host's clients", () => {
+    const core = new RelayCore()
+    const host = new FakeConn("host-1")
+    const client = new FakeConn("client-1")
+    core.addClient(client)
+    core.handleHostMessage(host, hostHello("tok"))
+    core.handleClientMessage(client, clientHello("tok"))
+    const frame = serialize(
+      createEnvelope(
+        {
+          kind: "session.closed" as const,
+          sessionId: "s1",
+          branch: "roamux/s-1a2b3c4d",
+          worktree: "kept" as const,
+          uncommittedFiles: 1,
+          message: "kept",
+        },
+        { deviceId: "dev-1" },
+      ),
+    )
+    core.handleHostMessage(host, frame)
+    expect(client.lastKind()).toBe("session.closed")
+  })
+})

@@ -33,6 +33,8 @@ export function NewSession({ hostId, onClose }: { hostId: string; onClose: () =>
   const [projectId, setProjectId] = useState("")
   const [harnessType, setHarnessType] = useState("")
   const [prompt, setPrompt] = useState("")
+  /** Run in its own git worktree + branch (#138); only for projects that support it. */
+  const [isolated, setIsolated] = useState(false)
   const [starting, setStarting] = useState(false)
   /** When we sent session.create, and how many sessions existed then. */
   const [sent, setSent] = useState<{ at: number; count: number } | null>(null)
@@ -84,6 +86,7 @@ export function NewSession({ hostId, onClose }: { hostId: string; onClose: () =>
   }, [caps, projectId, harnessType, hostId])
 
   const ready = projectId && harnessType && !starting
+  const canIsolate = caps?.projects.find((p) => p.id === projectId)?.worktrees === true
 
   function start() {
     if (!ready) return
@@ -96,6 +99,7 @@ export function NewSession({ hostId, onClose }: { hostId: string; onClose: () =>
       projectId,
       harnessType,
       ...(prompt.trim() ? { initialPrompt: prompt.trim() } : {}),
+      ...(isolated && canIsolate ? { worktree: true } : {}),
     })
     // The host replies with a fresh sessions snapshot (or command.rejected);
     // the effects above close the form or show the error.
@@ -165,6 +169,24 @@ export function NewSession({ hostId, onClose }: { hostId: string; onClose: () =>
               />
             )}
           </Field>
+
+          {canIsolate ? (
+            <label className="flex items-start gap-2 text-body text-text">
+              <input
+                type="checkbox"
+                checked={isolated}
+                onChange={(e) => setIsolated(e.target.checked)}
+                className="mt-1 accent-accent"
+              />
+              <span>
+                Isolated branch
+                <span className="block text-caption text-text-muted">
+                  Own git worktree on a new branch, cut from the last commit; your checkout is
+                  untouched.
+                </span>
+              </span>
+            </label>
+          ) : null}
 
           <Field label="Task">
             <textarea

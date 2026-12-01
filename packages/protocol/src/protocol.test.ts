@@ -287,3 +287,66 @@ describe("parallel sessions (#137)", () => {
     expect(parseWith(RelayToClientEnvelopeSchema, raw).ok).toBe(false)
   })
 })
+
+describe("worktrees (#138)", () => {
+  test("session.create with worktree round-trips; without it still validates", () => {
+    const cmd = { type: "session.create", projectId: "p", harnessType: "mock", worktree: true }
+    const env = createEnvelope({ kind: "command", command: cmd }, { deviceId: "web" })
+    const parsed = parseWith(ClientToRelayEnvelopeSchema, serialize(env))
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok && parsed.value.message.kind === "command") {
+      expect(parsed.value.message.command).toEqual(cmd as never)
+    }
+    const old = RemoteCommandSchema.safeParse({
+      type: "session.create",
+      projectId: "p",
+      harnessType: "m",
+    })
+    expect(old.success).toBe(true)
+  })
+
+  test("sessions.snapshot carries branch/base; sessions without a worktree still parse", () => {
+    const env = createEnvelope(
+      {
+        kind: "sessions.snapshot",
+        sessions: [
+          {
+            id: "a",
+            title: "t",
+            status: "idle",
+            worktree: { branch: "roamux/s-1", base: "main@abc" },
+          },
+          { id: "b", title: "t", status: "idle" },
+        ],
+      },
+      { deviceId: "host" },
+    )
+    const parsed = parseWith(RelayToClientEnvelopeSchema, serialize(env))
+    expect(parsed.ok).toBe(true)
+    if (parsed.ok && parsed.value.message.kind === "sessions.snapshot") {
+      expect(parsed.value.message.sessions[0]?.worktree?.branch).toBe("roamux/s-1")
+      expect(parsed.value.message.sessions[1]?.worktree).toBeUndefined()
+    }
+  })
+
+  test("diff.snapshot accepts branch + base", () => {
+    const ev = { type: "diff.snapshot", files: [], branch: "roamux/s-1", base: "main@abc" }
+    expect(AgentEventSchema.safeParse(ev).success).toBe(true)
+  })
+
+  test("session.closed round-trips host → relay → client", () => {
+    const env = createEnvelope(
+      {
+        kind: "session.closed",
+        sessionId: "s1",
+        branch: "roamux/s-1",
+        worktree: "kept",
+        uncommittedFiles: 2,
+        message: "kept",
+      },
+      { deviceId: "host" },
+    )
+    expect(parseWith(HostToRelayEnvelopeSchema, serialize(env)).ok).toBe(true)
+    expect(parseWith(RelayToClientEnvelopeSchema, serialize(env)).ok).toBe(true)
+  })
+})

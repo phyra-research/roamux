@@ -15,6 +15,32 @@ export type Identity = {
   name: string
 }
 
+export type WorktreeRecord = {
+  /** Host-generated id; also the worktree folder name and branch suffix. */
+  key: string
+  sessionId: string | null
+  projectId: string
+  repoRoot: string
+  dir: string
+  branch: string
+  baseSha: string
+  baseName: string
+  /** "kept": the session ended but the worktree had uncommitted changes. */
+  state: "active" | "kept"
+}
+
+type WorktreeRow = {
+  key: string
+  session_id: string | null
+  project_id: string
+  repo_root: string
+  dir: string
+  branch: string
+  base_sha: string
+  base_name: string
+  state: string
+}
+
 export class HostStore {
   private readonly db: Database
 
@@ -45,7 +71,63 @@ export class HostStore {
         label TEXT NOT NULL,
         abs_path TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS worktrees (
+        key TEXT PRIMARY KEY,
+        session_id TEXT,
+        project_id TEXT NOT NULL,
+        repo_root TEXT NOT NULL,
+        dir TEXT NOT NULL,
+        branch TEXT NOT NULL,
+        base_sha TEXT NOT NULL,
+        base_name TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'active'
+      );
     `)
+  }
+
+  /**
+   * Record a session worktree (#138). Host-local only: `repoRoot`/`dir` are
+   * absolute paths that never leave this machine. Kept rows (dirty worktrees
+   * left on disk) stay listed so prune-on-start can re-check them.
+   */
+  saveWorktree(w: WorktreeRecord): void {
+    this.db.run(
+      `INSERT INTO worktrees (key, session_id, project_id, repo_root, dir, branch, base_sha, base_name, state)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET session_id = excluded.session_id, state = excluded.state`,
+      [
+        w.key,
+        w.sessionId,
+        w.projectId,
+        w.repoRoot,
+        w.dir,
+        w.branch,
+        w.baseSha,
+        w.baseName,
+        w.state,
+      ],
+    )
+  }
+
+  listWorktrees(): WorktreeRecord[] {
+    return this.db
+      .query<WorktreeRow, []>("SELECT * FROM worktrees ORDER BY rowid ASC")
+      .all()
+      .map((r) => ({
+        key: r.key,
+        sessionId: r.session_id,
+        projectId: r.project_id,
+        repoRoot: r.repo_root,
+        dir: r.dir,
+        branch: r.branch,
+        baseSha: r.base_sha,
+        baseName: r.base_name,
+        state: r.state === "kept" ? "kept" : "active",
+      }))
+  }
+
+  deleteWorktree(key: string): void {
+    this.db.run("DELETE FROM worktrees WHERE key = ?", [key])
   }
 
   /**

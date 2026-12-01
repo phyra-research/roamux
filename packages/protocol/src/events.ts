@@ -47,6 +47,9 @@ export const AgentEventSchema = z.discriminatedUnion("type", [
     type: z.literal("diff.snapshot"),
     files: z.array(ChangedFileSchema),
     error: z.string().optional(),
+    // Worktree sessions (#138): the diff is the session's branch vs its base.
+    branch: z.string().optional(),
+    base: z.string().optional(),
   }),
   z.object({
     type: z.literal("permission.requested"),

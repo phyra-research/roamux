@@ -58,7 +58,12 @@ export type RelayState = {
   pendingCommands: Record<string, PendingCommand>
   /** The host's most recent refusal (#137), e.g. the session limit was hit. */
   rejection: CommandRejection | null
+  /** The most recent session end that kept a dirty worktree (#138), to tell the user. */
+  keptWorktree: KeptWorktree | null
 }
+
+/** A session ended but its worktree had uncommitted changes, so the host kept it. */
+export type KeptWorktree = { sessionId: string; branch?: string; message: string; at: number }
 
 /** A host refusal (`command.rejected`), stamped with when it arrived. */
 export type CommandRejection = {
@@ -81,6 +86,7 @@ const EMPTY: RelayState = {
   capabilities: null,
   pendingCommands: {},
   rejection: null,
+  keptWorktree: null,
 }
 
 /** The initial (pre-connect) snapshot, exported for the provider's fallback. */
@@ -181,6 +187,7 @@ export class RelayClient {
       permissions: {},
       diffs: {},
       rejection: null,
+      keptWorktree: null,
     })
     this.connect()
   }
@@ -397,6 +404,13 @@ export class RelayClient {
         this.set({ rejection: { ...rest, at: Date.now() } })
         return
       }
+      case "session.closed": {
+        if (msg.worktree === "kept") {
+          const { sessionId, branch, message } = msg
+          this.set({ keptWorktree: { sessionId, branch, message, at: Date.now() } })
+        }
+        return
+      }
       case "projects.snapshot": {
         this.set({ capabilities: msg.capabilities })
         return
@@ -474,7 +488,13 @@ export class RelayClient {
       this.set({
         diffs: {
           ...this.state.diffs,
-          [sessionId]: { files: event.files, error: event.error, at: Date.now() },
+          [sessionId]: {
+            files: event.files,
+            error: event.error,
+            branch: event.branch,
+            base: event.base,
+            at: Date.now(),
+          },
         },
       })
       return
