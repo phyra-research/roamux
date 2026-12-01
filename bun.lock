@@ -106,6 +106,10 @@
       "dependencies": {
         "zod": "^3.24.1",
       },
+      "devDependencies": {
+        "@openremote/protocol": "workspace:*",
+        "@openremote/relay": "workspace:*",
+      },
     },
   },
   "packages": {
