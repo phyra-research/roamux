@@ -143,7 +143,7 @@ function FileRow({ file }: { file: ChangedFile }) {
 // low enough alpha to keep this text ≥4.5:1 against `paper` specifically
 // (the code-block background below), which a naive `/10` opacity modifier
 // doesn't reliably clear (see #105's contrast verification).
-function lineClass(line: string): string {
+export function lineClass(line: string): string {
   if (line.startsWith("@@")) return "bg-accent/5 text-accent"
   if (line.startsWith("+")) return "bg-success-tint text-success"
   if (line.startsWith("-")) return "bg-error-tint text-error"

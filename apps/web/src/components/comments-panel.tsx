@@ -13,7 +13,14 @@ const DELIVERY_LABEL: Record<SessionComment["delivery"], string | null> = {
 }
 
 function anchorLabel(anchor: CommentAnchor): string | null {
-  return anchor.kind === "plan_step" ? `Plan step ${anchor.stepIndex + 1}` : null
+  switch (anchor.kind) {
+    case "session":
+      return null
+    case "plan_step":
+      return `Plan step ${anchor.stepIndex + 1}`
+    case "diff_line":
+      return `${anchor.path}:${anchor.line}`
+  }
 }
 
 function time(at: number): string {
