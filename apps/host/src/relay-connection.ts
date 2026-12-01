@@ -1,5 +1,7 @@
 import {
+  type AgentEvent,
   ClientToRelayEnvelopeSchema,
+  type FrameMeta,
   type HostInfo,
   type HostToRelay,
   type Transport,
@@ -8,6 +10,7 @@ import {
   parseWith,
   serialize,
 } from "@openremote/protocol"
+import { ApprovalBroker, type ApprovalPolicy, approvalPolicyFor } from "./approval-broker.js"
 import { handleCommand } from "./command-handler.js"
 import type { HostSessionManager } from "./host-session-manager.js"
 import { IdempotencyCache } from "./idempotency-cache.js"
@@ -28,6 +31,14 @@ export type RelayConnectionOptions = {
    * future AblyTransport slots in without touching this class.
    */
   createTransport?: (url: string) => Transport
+  /**
+   * Who may answer approvals (#140). Defaults: the WS relay → `local` if the
+   * relay URL is loopback, else `closed`; an injected transport → `closed`
+   * (callers using Ably pass the owner policy explicitly).
+   */
+  approvalPolicy?: ApprovalPolicy
+  /** Default time a pending approval waits before auto-deny. */
+  approvalTimeoutMs?: number
 }
 
 /**
@@ -43,9 +54,22 @@ export class RelayConnection {
   private readonly runTracker = new RunTracker()
   private readonly idempotency = new IdempotencyCache()
   private readonly log: (msg: string) => void
+  readonly approvals: ApprovalBroker
 
   constructor(private readonly opts: RelayConnectionOptions) {
     this.log = opts.log ?? (() => {})
+    this.approvals = new ApprovalBroker({
+      // #137 removes manager.primary(): switch this to the per-session lookup.
+      resolveAdapter: () => this.opts.manager.primary(),
+      emit: (sessionId, event) => this.forward(sessionId, event),
+      policy:
+        opts.approvalPolicy ??
+        (opts.createTransport
+          ? { kind: "closed", why: "no approval policy configured for this transport" }
+          : approvalPolicyFor({ transport: "ws", relayUrl: opts.relayUrl })),
+      log: this.log,
+      ...(opts.approvalTimeoutMs !== undefined ? { defaultTimeoutMs: opts.approvalTimeoutMs } : {}),
+    })
     const url = `${this.opts.relayUrl.replace(/\/$/, "")}/host`
     this.transport = (opts.createTransport ?? ((u) => new WebSocketTransport({ url: u })))(url)
 
@@ -54,7 +78,7 @@ export class RelayConnection {
       this.sendHello()
       void this.sendSnapshot()
     })
-    this.transport.onMessage((raw) => void this.onCommandFrame(raw))
+    this.transport.onMessage((raw, meta) => void this.onCommandFrame(raw, meta))
     this.transport.onClose(() => {
       if (this.closed) return
       this.log("relay connection closed; reconnecting")
@@ -68,6 +92,8 @@ export class RelayConnection {
   }
 
   stop(): void {
+    // Resolve pending approvals while the transport can still carry the news.
+    this.approvals.dispose()
     this.closed = true
     this.transport.close()
   }
@@ -99,7 +125,7 @@ export class RelayConnection {
     }
   }
 
-  private async onCommandFrame(raw: string): Promise<void> {
+  private async onCommandFrame(raw: string, meta?: FrameMeta): Promise<void> {
     const parsed = parseWith(ClientToRelayEnvelopeSchema, raw)
     if (!parsed.ok) {
       this.log(`drop bad command frame: ${parsed.error}`)
@@ -128,7 +154,10 @@ export class RelayConnection {
     }
 
     try {
-      const replies = await handleCommand(this.opts.manager, msg.command)
+      const replies = await handleCommand(this.opts.manager, msg.command, {
+        approvals: this.approvals,
+        ...(meta?.senderId !== undefined ? { senderId: meta.senderId } : {}),
+      })
       // Session-scoped commands (e.g. diff.request) reply with an `event` message;
       // the client routes events by the envelope's sessionId, so carry it over.
       const sessionId = "sessionId" in msg.command ? msg.command.sessionId : undefined
@@ -156,11 +185,18 @@ export class RelayConnection {
       if (!primary) return
       for await (const { sessionId, event } of primary.events()) {
         if (this.closed) break
-        for (const { event: outEvent, runId } of this.runTracker.annotate(sessionId, event)) {
-          const sequence = this.opts.store.nextSequence(sessionId)
-          this.send({ kind: "event", event: outEvent }, { sessionId, sequence, runId })
-        }
+        // The approval broker redacts/tracks permission requests (#140).
+        const out = this.approvals.observe(sessionId, event)
+        if (out) this.forward(sessionId, out)
       }
     })()
+  }
+
+  /** Sequence + run-annotate one event and send it on its session. */
+  private forward(sessionId: string, event: AgentEvent): void {
+    for (const { event: outEvent, runId } of this.runTracker.annotate(sessionId, event)) {
+      const sequence = this.opts.store.nextSequence(sessionId)
+      this.send({ kind: "event", event: outEvent }, { sessionId, sequence, runId })
+    }
   }
 }

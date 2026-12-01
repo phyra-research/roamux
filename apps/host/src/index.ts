@@ -10,6 +10,7 @@ import {
 } from "@openremote/agent-adapters"
 import { AblyTransport, type HostInfo, controlChannel, pairingChannel } from "@openremote/protocol"
 import { nodeRealtimeCtor } from "@openremote/protocol/ably-node"
+import { approvalPolicyFor } from "./approval-broker.js"
 import { type HostConfig, loadConfig } from "./config.js"
 import { HostSessionManager } from "./host-session-manager.js"
 import { defaultHostName, runLogin } from "./login.js"
@@ -210,7 +211,17 @@ async function main(): Promise<void> {
     hostInfo,
     log,
     ...(createTransport ? { createTransport } : {}),
+    // Only the linked account's user may answer approvals; unlinked Ably
+    // pairings and off-loopback relays can't (they time out → deny). #140
+    approvalPolicy: approvalPolicyFor({
+      transport: config.transport,
+      relayUrl: config.relayUrl,
+      linkedUserId: account?.userId ?? undefined,
+    }),
+    approvalTimeoutMs: config.approvalTimeoutMs,
   })
+  const policy = connection.approvals.policy
+  if (policy.kind === "closed") log(`remote approvals disabled: ${policy.why}`)
   connection.start()
 
   // If linked to an account, report "online" to the API so the machine list

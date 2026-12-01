@@ -18,6 +18,8 @@ describe("redact", () => {
     expect(r.text("export OPENAI_API_KEY='zzzzzzzz'")).toBe(`export OPENAI_API_KEY=${REDACTED}`)
     expect(r.text('+DB_PASSWORD="hunter22"')).toBe(`+DB_PASSWORD=${REDACTED}`)
     expect(r.text("PORT=3000")).toBe("PORT=3000")
+    // A non-secret label before the assignment must not hide it.
+    expect(r.text("Run: GITHUB_TOKEN=abc12345 gh")).toBe(`Run: GITHUB_TOKEN=${REDACTED} gh`)
   })
 
   test("JSON-ish secret keys", () => {

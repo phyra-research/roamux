@@ -1,5 +1,17 @@
 import type { HostToRelay, RemoteCommand } from "@openremote/protocol"
+import type { ApprovalBroker } from "./approval-broker.js"
 import type { HostSessionManager } from "./host-session-manager.js"
+
+/**
+ * Per-command context. Optional so existing callers keep working; without an
+ * approval broker the host falls back to the legacy direct allow/deny path
+ * and reports checkpoints as unsupported.
+ */
+export type CommandContext = {
+  approvals?: ApprovalBroker
+  /** Transport-authenticated sender (FrameMeta.senderId), if any. */
+  senderId?: string
+}
 
 /**
  * Translate a validated RemoteCommand into HostSessionManager / adapter calls.
@@ -15,6 +27,7 @@ import type { HostSessionManager } from "./host-session-manager.js"
 export async function handleCommand(
   manager: HostSessionManager,
   command: RemoteCommand,
+  ctx: CommandContext = {},
 ): Promise<HostToRelay[]> {
   const adapter = manager.primary()
 
@@ -25,22 +38,48 @@ export async function handleCommand(
     }
 
     case "session.abort": {
+      // Settle pending approvals first so the UI never shows a stale prompt.
+      ctx.approvals?.clearSession(command.sessionId)
       await adapter?.abortSession(command.sessionId)
       return []
     }
 
     case "permission.respond": {
-      await adapter?.respondToPermission(command.sessionId, command.permissionId, command.response)
+      // The broker checks the sender + that the id is pending on this session.
+      if (ctx.approvals) {
+        await ctx.approvals.respond(command, ctx.senderId)
+        return []
+      }
+      await adapter?.respondToPermission(
+        command.sessionId,
+        command.permissionId,
+        command.response,
+        command.feedback,
+      )
       return []
     }
 
     case "session.create": {
       // Validated inside the manager (approved projectId + installed harness).
-      await manager.createSession({
+      // With checkpoints, create first, apply them, THEN send the first prompt —
+      // so the very first run already pauses where the user asked.
+      const withCheckpoints = command.checkpoints && ctx.approvals
+      const session = await manager.createSession({
         projectId: command.projectId,
         harnessType: command.harnessType,
-        initialPrompt: command.initialPrompt,
+        ...(withCheckpoints ? {} : { initialPrompt: command.initialPrompt }),
       })
+      if (withCheckpoints && command.checkpoints) {
+        // New session, so there is nothing to bypass: no owner check needed.
+        ctx.approvals?.setCheckpoints(session.id, command.checkpoints, ctx.senderId, {
+          skipAuth: true,
+        })
+        if (command.initialPrompt?.trim()) {
+          await manager
+            .adapterFor(command.harnessType)
+            ?.sendPrompt(session.id, command.initialPrompt)
+        }
+      }
       const sessions = await manager.listSessions()
       return [{ kind: "sessions.snapshot", sessions }]
     }
@@ -70,18 +109,14 @@ export async function handleCommand(
     }
 
     case "checkpoints.set": {
-      // Wired to the approval broker in a follow-up commit; until then the host
-      // reports that it can't enforce checkpoints.
-      return [
-        {
-          kind: "event",
-          event: {
+      const updated = ctx.approvals
+        ? ctx.approvals.setCheckpoints(command.sessionId, command.checkpoints, ctx.senderId)
+        : ({
             type: "checkpoints.updated",
             checkpoints: command.checkpoints,
             supported: false,
-          },
-        },
-      ]
+          } as const)
+      return updated ? [{ kind: "event", event: updated }] : []
     }
 
     case "projects.list": {

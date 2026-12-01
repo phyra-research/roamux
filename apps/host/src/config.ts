@@ -17,6 +17,8 @@ export type HostConfig = {
   transport: TransportKind
   /** Ably API key (dev/self-host). Required when transport === "ably". */
   ablyApiKey: string | undefined
+  /** How long a pending approval waits before it is auto-denied (#140). */
+  approvalTimeoutMs: number
 }
 
 import { homedir } from "node:os"
@@ -63,5 +65,13 @@ export function loadConfig(): HostConfig {
     webUrl: env("WEB_URL") ?? BAKED_API_URL ?? "http://localhost:3000",
     transport,
     ablyApiKey,
+    approvalTimeoutMs: parseTimeout(env("APPROVAL_TIMEOUT_MS")),
   }
+}
+
+/** APPROVAL_TIMEOUT_MS, clamped to the protocol's 10s..1h bounds; default 10 min. */
+function parseTimeout(raw: string | undefined): number {
+  const n = raw === undefined ? Number.NaN : Number(raw)
+  if (!Number.isFinite(n)) return 10 * 60_000
+  return Math.min(Math.max(Math.round(n), 10_000), 60 * 60_000)
 }

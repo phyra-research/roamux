@@ -12,8 +12,9 @@
 export const REDACTED = "[REDACTED]"
 
 /** Env/var names that look like they hold a secret. */
-const SECRET_NAME =
-  /(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?|AUTH|SESSION|COOKIE|DSN)/i
+const SECRET_WORD =
+  "(?:TOKEN|SECRET|PASSWORD|PASSWD|PWD|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|CREDENTIALS?|AUTH|SESSION|COOKIE|DSN)"
+const SECRET_NAME = new RegExp(SECRET_WORD, "i")
 
 /** Patterns applied in order. Each replaces only the secret part where it can. */
 const PATTERNS: Array<[RegExp, string | ((...m: string[]) => string)]> = [
@@ -39,9 +40,13 @@ const PATTERNS: Array<[RegExp, string | ((...m: string[]) => string)]> = [
   ],
   // NAME=value / export NAME=value / "NAME": "value" / NAME: value where NAME looks secret.
   [
-    /\b([A-Za-z_][A-Za-z0-9_]*)(\s*[=:]\s*|"\s*:\s*)("[^"\n]*"|'[^'\n]*'|[^\s"',;]+)/g,
-    (m, name, sep, value) =>
-      SECRET_NAME.test(name) && !isRedacted(value) ? `${name}${sep}${REDACTED}` : m,
+    // The secret word is matched INSIDE the name so a non-secret label (e.g.
+    // "Run: GITHUB_TOKEN=…") can't swallow the assignment that follows it.
+    new RegExp(
+      `\\b([A-Za-z0-9_]*${SECRET_WORD}[A-Za-z0-9_]*)(\\s*[=:]\\s*|"\\s*:\\s*)("[^"\\n]*"|'[^'\\n]*'|[^\\s"',;]+)`,
+      "gi",
+    ),
+    (m, name, sep, value) => (isRedacted(value) ? m : `${name}${sep}${REDACTED}`),
   ],
 ]
 

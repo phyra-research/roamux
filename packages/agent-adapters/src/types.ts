@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentSession, DiffSnapshot } from "@openremote/protocol"
+import type { AgentEvent, AgentSession, CheckpointConfig, DiffSnapshot } from "@openremote/protocol"
 
 /** An AgentEvent tagged with the session it belongs to. */
 export type SessionEvent = {
@@ -67,12 +67,26 @@ export interface HarnessAdapter {
    */
   requestDiff(sessionId: string): Promise<DiffSnapshot>
 
-  /** Answer a pending permission request. */
+  /**
+   * Answer a pending permission request. `feedback` (only ever passed with
+   * "deny") is the user's corrective instruction. Adapters may use it natively;
+   * the host ALSO routes it into the agent's next turn as a follow-up prompt
+   * (#140), so adapters that ignore it still behave correctly.
+   */
   respondToPermission(
     sessionId: string,
     permissionId: string,
     response: "allow" | "deny",
+    feedback?: string,
   ): Promise<void>
+
+  /**
+   * Apply per-session checkpoints (#140): pause with a `permission.requested`
+   * (carrying `checkpoint` + `action`) before executing a plan, writing a file,
+   * or running a command, as configured. Optional — a harness that can't
+   * enforce checkpoints omits it and the host reports `supported: false`.
+   */
+  setCheckpoints?(sessionId: string, checkpoints: CheckpointConfig): void
 
   /**
    * A never-ending stream of normalized, session-tagged events. The host
