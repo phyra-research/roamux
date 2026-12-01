@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { MockAgentAdapter } from "@openremote/agent-adapters"
 import type { RemoteCommand } from "@openremote/protocol"
+import { ApprovalBroker } from "./approval-broker.js"
 import { handleCommand } from "./command-handler.js"
 import { HostSessionManager } from "./host-session-manager.js"
 import { HostStore } from "./store.js"
@@ -141,6 +142,82 @@ describe("handleCommand", () => {
         response: "deny",
       }),
     ).resolves.toEqual([])
+    await adapter.stop()
+    store.close()
+  })
+  test("checkpoints.set without a broker reports supported:false", async () => {
+    const { manager, adapter, store } = makeManager()
+    const checkpoints = { plan: false, fileWrite: true, command: false }
+    const replies = await handleCommand(manager, {
+      type: "checkpoints.set",
+      sessionId: "mock-session-1",
+      checkpoints,
+    })
+    expect(replies).toEqual([
+      { kind: "event", event: { type: "checkpoints.updated", checkpoints, supported: false } },
+    ])
+    await adapter.stop()
+    store.close()
+  })
+
+  test("permission.respond from the wrong user never reaches the adapter", async () => {
+    const { manager, adapter, store } = makeManager()
+    const calls: string[] = []
+    adapter.respondToPermission = async (_s, id) => {
+      calls.push(id)
+    }
+    const approvals = new ApprovalBroker({
+      resolveAdapter: () => adapter,
+      emit: () => {},
+      policy: { kind: "owner", ownerUserId: "u1" },
+    })
+    approvals.observe("mock-session-1", {
+      type: "permission.requested",
+      permissionId: "p1",
+      description: "Run: bun test",
+    })
+    const cmd: RemoteCommand = {
+      type: "permission.respond",
+      sessionId: "mock-session-1",
+      permissionId: "p1",
+      response: "allow",
+    }
+    await handleCommand(manager, cmd, { approvals, senderId: "client:intruder" })
+    expect(calls).toEqual([])
+    await handleCommand(manager, cmd, { approvals, senderId: "client:u1" })
+    expect(calls).toEqual(["p1"])
+    approvals.dispose()
+    await adapter.stop()
+    store.close()
+  })
+
+  test("session.abort settles pending approvals as session_stopped", async () => {
+    const { manager, adapter, store } = makeManager()
+    const emitted: unknown[] = []
+    const approvals = new ApprovalBroker({
+      resolveAdapter: () => adapter,
+      emit: (_s, e) => emitted.push(e),
+      policy: { kind: "local" },
+    })
+    approvals.observe("mock-session-1", {
+      type: "permission.requested",
+      permissionId: "p1",
+      description: "Run: bun test",
+    })
+    await handleCommand(
+      manager,
+      { type: "session.abort", sessionId: "mock-session-1" },
+      { approvals },
+    )
+    expect(emitted).toEqual([
+      {
+        type: "permission.resolved",
+        permissionId: "p1",
+        response: "deny",
+        reason: "session_stopped",
+      },
+    ])
+    expect(approvals.pendingCount()).toBe(0)
     await adapter.stop()
     store.close()
   })

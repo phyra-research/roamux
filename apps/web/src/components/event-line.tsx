@@ -25,7 +25,7 @@ export function EventLine({ event }: { event: AgentEvent }) {
         <div className="whitespace-pre-wrap text-body leading-relaxed text-text">{event.text}</div>
       )
     case "permission.resolved":
-      return <Meta text={`Permission ${event.response === "allow" ? "allowed" : "denied"}`} />
+      return <Meta text={resolvedText(event)} />
     case "agent.waiting":
       return <Meta text="Agent waiting…" />
     case "agent.completed":
@@ -36,6 +36,7 @@ export function EventLine({ event }: { event: AgentEvent }) {
     // diff.snapshot is rendered by <DiffView>, not as a timeline line.
     case "permission.requested":
     case "diff.snapshot":
+    case "checkpoints.updated":
     case "assistant.delta":
     // run.* are lifecycle markers (session/run split); not shown as timeline
     // lines in the V0 UI. A future run-grouped view will use them.
@@ -48,6 +49,14 @@ export function EventLine({ event }: { event: AgentEvent }) {
     case "tool.completed":
       return null
   }
+}
+
+/** Timeline text for a resolved permission, incl. #140 feedback / timeout / stop. */
+function resolvedText(event: Extract<AgentEvent, { type: "permission.resolved" }>): string {
+  if (event.reason === "timeout") return "Permission timed out — denied"
+  if (event.reason === "session_stopped") return "Permission cancelled — session stopped"
+  if (event.feedback) return `Denied with feedback: “${event.feedback}”`
+  return `Permission ${event.response === "allow" ? "allowed" : "denied"}`
 }
 
 function Meta({ text }: { text: string }) {

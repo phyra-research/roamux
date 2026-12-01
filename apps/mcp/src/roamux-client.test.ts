@@ -151,6 +151,22 @@ describe("RoamuxClient command mapping", () => {
     expect(events).toEqual([])
   })
 
+  test("respondPermission sends deny + feedback (#140)", async () => {
+    const { factory, transports } = fakeFactory()
+    const client = makeClient(factory)
+    const p = client.respondPermission("h1", "s1", "perm_9", "deny", "do X instead")
+    await Promise.resolve()
+    const t = transports[0]!
+    await p
+    expect(sentCommand(t)).toEqual({
+      type: "permission.respond",
+      sessionId: "s1",
+      permissionId: "perm_9",
+      response: "deny",
+      feedback: "do X instead",
+    })
+  })
+
   test("stopSession sends session.abort", async () => {
     const { factory, transports } = fakeFactory()
     const client = makeClient(factory)

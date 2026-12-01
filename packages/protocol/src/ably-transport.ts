@@ -1,5 +1,5 @@
 import type * as Ably from "ably"
-import type { Transport } from "./transport.js"
+import type { FrameMeta, Transport } from "./transport.js"
 
 /**
  * The slice of Ably's `Realtime` constructor we need. Callers inject a concrete
@@ -57,7 +57,7 @@ export class AblyTransport implements Transport {
   private readonly opts: AblyTransportOptions
   private readonly RealtimeImpl: RealtimeCtor
 
-  private readonly messageHandlers = new Set<Handler<[string]>>()
+  private readonly messageHandlers = new Set<Handler<[string, FrameMeta?]>>()
   private readonly openHandlers = new Set<Handler<[]>>()
   private readonly closeHandlers = new Set<Handler<[]>>()
 
@@ -104,7 +104,10 @@ export class AblyTransport implements Transport {
 
     void channel.subscribe(FRAME_NAME, (msg: Ably.InboundMessage) => {
       if (typeof msg.data === "string") {
-        for (const h of this.messageHandlers) h(msg.data)
+        // Ably sets clientId from the publisher's authenticated token, so it's
+        // safe to treat as the sender's identity (see FrameMeta).
+        const meta: FrameMeta = typeof msg.clientId === "string" ? { senderId: msg.clientId } : {}
+        for (const h of this.messageHandlers) h(msg.data, meta)
       }
     })
   }
@@ -115,7 +118,7 @@ export class AblyTransport implements Transport {
     void this.channel.publish(FRAME_NAME, frame)
   }
 
-  onMessage(handler: (frame: string) => void): () => void {
+  onMessage(handler: (frame: string, meta?: FrameMeta) => void): () => void {
     this.messageHandlers.add(handler)
     return () => this.messageHandlers.delete(handler)
   }

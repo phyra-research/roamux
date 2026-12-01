@@ -1,5 +1,11 @@
 import { type OpencodeClient, createOpencodeClient } from "@opencode-ai/sdk"
-import type { AgentSession, ChangedFile, DiffSnapshot } from "@openremote/protocol"
+import {
+  type AgentSession,
+  type ApprovalAction,
+  type ChangedFile,
+  type DiffSnapshot,
+  MAX_PREVIEW_CHARS,
+} from "@openremote/protocol"
 import { EventQueue } from "./event-queue.js"
 import { mergeChangedFiles, readGitWorkingTree } from "./git-diff.js"
 import type { HarnessAdapter, SessionEvent } from "./types.js"
@@ -350,6 +356,9 @@ export class OpenCodeAdapter implements HarnessAdapter {
           description: p.title || describePermission(p),
           tool: p.type,
           input: p.metadata,
+          // #140: the concrete action for the approval card. The host redacts
+          // it before it leaves the machine.
+          ...permissionAction(p, this.directory),
         })
         return
       }
@@ -407,6 +416,46 @@ function describePermission(p: OcPermission): string {
     (p.metadata && (p.metadata.command as string | undefined)) ||
     (Array.isArray(p.pattern) ? p.pattern.join(" ") : p.pattern)
   return cmd ? `Run: ${cmd}` : `Permission requested: ${p.type}`
+}
+
+/**
+ * Map an OpenCode permission to a structured approval action, when its metadata
+ * says what it is: `edit`/`write` carry `filePath` + `diff`, `bash` carries
+ * `command`. Anything else is left to the plain description.
+ */
+function permissionAction(p: OcPermission, directory: string): { action?: ApprovalAction } {
+  const meta = p.metadata ?? {}
+  const str = (v: unknown) => (typeof v === "string" && v.length > 0 ? v : undefined)
+  const raw = str(meta.filePath) ?? str(meta.path)
+  // Local absolute paths stay on the host (§3.4): show it project-relative.
+  const path = raw ? displayPath(raw, directory) : undefined
+  const diff = str(meta.diff)
+  if (path && diff) {
+    const truncated = diff.length > MAX_PREVIEW_CHARS
+    return {
+      action: {
+        kind: "file_edit",
+        path,
+        diff: truncated ? diff.slice(0, MAX_PREVIEW_CHARS) : diff,
+        ...(truncated ? { truncated } : {}),
+      },
+    }
+  }
+  const command =
+    str(meta.command) ?? (Array.isArray(p.pattern) ? p.pattern.join(" ") : str(p.pattern))
+  if (command && p.type === "bash") {
+    return { action: { kind: "command", command: command.slice(0, MAX_PREVIEW_CHARS) } }
+  }
+  return {}
+}
+
+/** Project-relative path for display; just the basename if outside the project. */
+function displayPath(absOrRel: string, directory: string): string {
+  if (!absOrRel.startsWith("/")) return absOrRel
+  const root = directory.endsWith("/") ? directory : `${directory}/`
+  return absOrRel.startsWith(root)
+    ? absOrRel.slice(root.length)
+    : (absOrRel.split("/").pop() ?? absOrRel)
 }
 
 function extractErrorMessage(error: unknown): string {

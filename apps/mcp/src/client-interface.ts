@@ -23,5 +23,7 @@ export interface RoamuxClientLike {
     sessionId: string,
     permissionId: string,
     response: "allow" | "deny",
+    /** #140: only with "deny" — routed into the agent's next turn. */
+    feedback?: string,
   ): Promise<AgentEvent[]>
 }

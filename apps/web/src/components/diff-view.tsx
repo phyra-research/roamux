@@ -147,7 +147,8 @@ function lineClass(line: string): string {
   return "text-text"
 }
 
-function Patch({ text }: { text: string }) {
+/** A unified-diff patch, line-colored. Shared with the approval card (#140). */
+export function Patch({ text }: { text: string }) {
   if (!text.trim()) {
     return <p className="px-2.5 py-2 text-caption text-text-muted">(no textual diff)</p>
   }

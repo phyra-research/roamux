@@ -1,4 +1,11 @@
-import type { AgentEvent, ChangedFile, RemoteCommand } from "@openremote/protocol"
+import type {
+  AgentEvent,
+  ApprovalAction,
+  ChangedFile,
+  CheckpointConfig,
+  CheckpointKind,
+  RemoteCommand,
+} from "@openremote/protocol"
 
 /** A single rendered line in a session's live event log. */
 export type TimelineEntry = {
@@ -24,9 +31,22 @@ export type PendingPermission = {
   permissionId: string
   description: string
   tool?: string
+  /** #140: exactly what the agent wants to do (host-redacted). Absent on old hosts. */
+  action?: ApprovalAction
+  /** #140: the checkpoint that paused the run, if it wasn't a runtime prompt. */
+  checkpoint?: CheckpointKind
+  /** #140: when the host auto-denies it (epoch ms). */
+  expiresAt?: number
 }
 
-export type PendingCommandKind = "prompt" | "abort" | "permission"
+/** #140: a session's checkpoint config as last reported by the host. */
+export type SessionCheckpoints = {
+  checkpoints: CheckpointConfig
+  /** False when this session's agent can't pause at checkpoints. */
+  supported: boolean
+}
+
+export type PendingCommandKind = "prompt" | "abort" | "permission" | "checkpoints"
 export type PendingCommandStatus = "pending" | "confirmed" | "failed"
 
 /**

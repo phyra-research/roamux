@@ -1,6 +1,7 @@
 "use client"
 
 import { AppHeader } from "@/components/app-header"
+import { CheckpointsControl } from "@/components/checkpoints-control"
 import { DiffView } from "@/components/diff-view"
 import { EventLine } from "@/components/event-line"
 import { PermissionCard } from "@/components/permission-card"
@@ -81,6 +82,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
     undefined,
   )
   const abortPending = latestPending(state.pendingCommands, sessionId, "abort")
+  const checkpointsPending = latestPending(state.pendingCommands, sessionId, "checkpoints")
   const permissionPending = permission
     ? Object.values(state.pendingCommands).find(
         (p) =>
@@ -132,6 +134,16 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
 
       <main className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
         <DiffView sessionId={sessionId} />
+        <CheckpointsControl
+          current={state.checkpoints[sessionId]}
+          pending={checkpointsPending}
+          onChange={(checkpoints) =>
+            sendCommandOptimistic(
+              { type: "checkpoints.set", sessionId, checkpoints },
+              { kind: "checkpoints" },
+            )
+          }
+        />
 
         {isLoadingSession ? (
           <div className="space-y-3">
@@ -180,13 +192,15 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                 permission={permission}
                 pending={permissionPending}
                 onRetry={retryCommand}
-                onRespond={(response) =>
+                onRespond={(response, feedback) =>
                   sendCommandOptimistic(
                     {
                       type: "permission.respond",
                       sessionId,
                       permissionId: permission.permissionId,
                       response,
+                      // #140: feedback rides on a deny; old hosts just deny.
+                      ...(feedback ? { feedback } : {}),
                     },
                     { kind: "permission" },
                   )

@@ -277,3 +277,57 @@ describe("OpenCodeAdapter.requestDiff", () => {
     await adapter.stop()
   })
 })
+
+describe("OpenCodeAdapter permission previews (#140)", () => {
+  test("bash permission → command action", async () => {
+    const { adapter, feed } = makeAdapter()
+    feed({
+      type: "permission.updated",
+      properties: {
+        id: "perm1",
+        type: "bash",
+        sessionID: "s1",
+        title: "Run bun test",
+        metadata: { command: "bun test" },
+      },
+    })
+    const [ev] = await drain(adapter, 1)
+    expect(ev?.event).toMatchObject({
+      type: "permission.requested",
+      permissionId: "perm1",
+      action: { kind: "command", command: "bun test" },
+    })
+    await adapter.stop()
+  })
+
+  test("edit permission with a diff → file_edit action", async () => {
+    const { adapter, feed } = makeAdapter()
+    const diff = "--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n"
+    feed({
+      type: "permission.updated",
+      properties: {
+        id: "perm2",
+        type: "edit",
+        sessionID: "s1",
+        title: "Edit x.ts",
+        metadata: { filePath: "/tmp/src/x.ts", diff },
+      },
+    })
+    const [ev] = await drain(adapter, 1)
+    // makeAdapter's directory is /tmp: the absolute path never leaves the host.
+    expect(ev?.event).toMatchObject({ action: { kind: "file_edit", path: "src/x.ts", diff } })
+    await adapter.stop()
+  })
+
+  test("unknown permission kinds keep the plain description (no action)", async () => {
+    const { adapter, feed } = makeAdapter()
+    feed({
+      type: "permission.updated",
+      properties: { id: "perm3", type: "webfetch", sessionID: "s1", title: "Fetch a URL" },
+    })
+    const [ev] = await drain(adapter, 1)
+    expect(ev?.event.type).toBe("permission.requested")
+    expect(ev?.event).not.toHaveProperty("action")
+    await adapter.stop()
+  })
+})

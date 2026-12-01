@@ -99,7 +99,9 @@ agent + a task → **Start**, and watch it run.
 
 Configure via env: `AGENT_ADAPTER=opencode|claude-code|codex` picks the agent
 (default `opencode`), `DEFAULT_PROJECT_PATH=<dir>` sets the project (default: the
-current directory), `HOST_NAME=<name>` labels the machine.
+current directory), `HOST_NAME=<name>` labels the machine, and
+`APPROVAL_TIMEOUT_MS` sets how long an unanswered approval waits before it is
+denied (default 10 minutes). Remote approvals need a linked host (`roamux login`).
 
 ## How it works
 

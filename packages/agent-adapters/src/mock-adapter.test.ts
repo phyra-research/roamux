@@ -118,3 +118,94 @@ describe("MockAgentAdapter", () => {
     await a.stop()
   })
 })
+
+describe("MockAgentAdapter checkpoints (#140)", () => {
+  const OFF = { plan: false, fileWrite: false, command: false }
+  const S = "mock-session-1"
+
+  /** Run a prompt to its first approval; return the request + events before it. */
+  async function untilApproval(a: MockAgentAdapter, prompt: string) {
+    const pending = collectUntil(a, (t) => t.includes("permission.requested"))
+    await a.sendPrompt(S, prompt)
+    const pre = await pending
+    const req = pre.find((e) => e.event.type === "permission.requested")?.event
+    if (req?.type !== "permission.requested") throw new Error("no approval requested")
+    return { req, pre: pre.map((e) => e.event) }
+  }
+
+  test("no checkpoints → an edit + test run never pauses", async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 2 })
+    a.setCheckpoints(S, OFF)
+    const done = collectUntil(a, (t) => t.includes("agent.completed"))
+    await a.sendPrompt(S, "edit auth and run the test suite")
+    const types = (await done).map((e) => e.event.type)
+    expect(types).not.toContain("permission.requested")
+    expect(types).toContain("file.changed")
+    expect(types).toContain("terminal.output")
+    await a.stop()
+  })
+
+  test("plan checkpoint pauses before ANY tool, with the step list", async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 2 })
+    a.setCheckpoints(S, { ...OFF, plan: true })
+    const { req, pre } = await untilApproval(a, "edit auth and run tests")
+    expect(req.checkpoint).toBe("plan")
+    expect(req.action).toEqual({
+      kind: "plan",
+      steps: ["Read README.md", "Search the code for auth", "Edit src/auth.ts", "Run bun test"],
+    })
+    expect(pre.some((e) => e.type === "tool.started")).toBe(false)
+    const done = collectUntil(a, (t) => t.includes("agent.completed"))
+    await a.respondToPermission(S, req.permissionId, "allow")
+    expect((await done).map((e) => e.event.type)).toContain("tool.started")
+    await a.stop()
+  })
+
+  test("fileWrite checkpoint pauses before the edit with its diff; deny skips it", async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 2 })
+    a.setCheckpoints(S, { ...OFF, fileWrite: true })
+    const { req, pre } = await untilApproval(a, "edit auth")
+    expect(req.checkpoint).toBe("file_write")
+    expect(req.action?.kind).toBe("file_edit")
+    if (req.action?.kind === "file_edit") {
+      expect(req.action.path).toBe("src/auth.ts")
+      expect(req.action.diff).toContain("+  return true")
+    }
+    expect(pre.some((e) => e.type === "tool.started" && e.tool === "edit")).toBe(false)
+    const done = collectUntil(a, (t) => t.includes("agent.completed"))
+    await a.respondToPermission(S, req.permissionId, "deny", "keep returning false")
+    const post = (await done).map((e) => e.event)
+    expect(post.some((e) => e.type === "tool.started" && e.tool === "edit")).toBe(false)
+    expect(post.some((e) => e.type === "file.changed")).toBe(false)
+    await a.stop()
+  })
+
+  test("command checkpoint pauses before the command; allow runs it", async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 2 })
+    a.setCheckpoints(S, { ...OFF, command: true })
+    const { req, pre } = await untilApproval(a, "run the tests")
+    expect(req.checkpoint).toBe("command")
+    expect(req.action).toEqual({ kind: "command", command: "bun test" })
+    expect(pre.some((e) => e.type === "terminal.output")).toBe(false)
+    const done = collectUntil(a, (t) => t.includes("agent.completed"))
+    await a.respondToPermission(S, req.permissionId, "allow")
+    expect((await done).map((e) => e.event.type)).toContain("terminal.output")
+    await a.stop()
+  })
+
+  test("checkpoints are per session", async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 2 })
+    a.setCheckpoints("other-session", { ...OFF, command: true })
+    const done = collectUntil(a, (t) => t.includes("agent.completed"))
+    await a.sendPrompt(S, "run the tests")
+    expect((await done).map((e) => e.event.type)).not.toContain("permission.requested")
+    await a.stop()
+  })
+
+  test("records every prompt it receives", async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 2 })
+    await a.sendPrompt(S, "hello")
+    expect(a.prompts).toEqual([{ sessionId: S, text: "hello" }])
+    await a.stop()
+  })
+})

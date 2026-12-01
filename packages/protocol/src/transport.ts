@@ -13,6 +13,21 @@
  * validation stay in the protocol layer above it — the transport neither parses
  * nor understands envelopes. That keeps it dumb and swappable.
  */
+/**
+ * Per-frame metadata a transport can vouch for (never read from the frame
+ * itself, which the sender controls).
+ *
+ * `senderId` is the publisher identity as authenticated BY THE TRANSPORT — on
+ * Ably that's the message `clientId`, which Ably stamps from the publisher's
+ * token and a token holder cannot forge. Absent when the transport can't
+ * vouch for a sender (e.g. the WebSocket relay, or a server-side key holder
+ * publishing without a clientId). Used by the host to scope approvals to the
+ * session's owner (#140).
+ */
+export type FrameMeta = {
+  senderId?: string
+}
+
 export interface Transport {
   /** Open the connection. Resolves once dialing has started (not necessarily open). */
   connect(): void
@@ -20,8 +35,11 @@ export interface Transport {
   /** Send one already-serialized frame. No-op if not currently open. */
   send(frame: string): void
 
-  /** Register a handler for inbound frames. Returns an unsubscribe function. */
-  onMessage(handler: (frame: string) => void): () => void
+  /**
+   * Register a handler for inbound frames. Returns an unsubscribe function.
+   * `meta` is optional so existing single-argument handlers keep working.
+   */
+  onMessage(handler: (frame: string, meta?: FrameMeta) => void): () => void
 
   /** Register a handler invoked when the underlying connection opens. */
   onOpen(handler: () => void): () => void
