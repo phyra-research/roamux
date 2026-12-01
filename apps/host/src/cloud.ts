@@ -170,6 +170,15 @@ const USAGE = `
 `
 
 export async function cloudCommand(argv: string[]): Promise<void> {
+  try {
+    await runCloud(argv)
+  } catch (err) {
+    console.error(`\n  ✗ ${(err as Error).message}\n`)
+    process.exitCode = 1
+  }
+}
+
+async function runCloud(argv: string[]): Promise<void> {
   const { positional, flags } = parseFlags(argv)
   const [sub, target] = positional
   const records = new CloudRecords()
@@ -264,7 +273,12 @@ export async function cloudCommand(argv: string[]): Promise<void> {
       return
     }
     case "down": {
-      const rec = byId(target)
+      const rec = records.all().find((r) => r.hostId === target || r.ref === target)
+      if (!rec) {
+        // Idempotent: nothing recorded means nothing left to stop.
+        console.log(`  ✓ nothing to tear down for ${target ?? "(missing id)"} (already gone)`)
+        return
+      }
       const provider = provisioners[rec.provider]
       if (rec.ref) {
         await teardownHost({
