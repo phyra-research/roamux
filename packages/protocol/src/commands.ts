@@ -20,6 +20,9 @@ export const RemoteCommandSchema = z
       type: z.literal("prompt.send"),
       sessionId: z.string(),
       text: z.string().min(1),
+      // #141 (optional; older hosts strip it): which tab sent it, so the echo
+      // other viewers see names the right device.
+      viewerId: ViewerIdSchema.optional(),
     }),
     z.object({
       type: z.literal("session.abort"),

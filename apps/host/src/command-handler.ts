@@ -41,7 +41,13 @@ export async function handleCommand(
       // #141: let the session's other viewers see who steered (redacted),
       // ordered before the agent's output.
       if (ctx.collab && ctx.commandId) {
-        ctx.collab.echoPrompt(command.sessionId, command.text, ctx.senderId, ctx.commandId)
+        ctx.collab.echoPrompt(
+          command.sessionId,
+          command.text,
+          ctx.senderId,
+          ctx.commandId,
+          command.viewerId,
+        )
       }
       await adapter?.sendPrompt(command.sessionId, command.text)
       return []

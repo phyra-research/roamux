@@ -179,7 +179,10 @@ function SessionView({ sessionId }: { sessionId: string }) {
   const send = () => {
     const t = text.trim()
     if (!t) return
-    sendCommandOptimistic({ type: "prompt.send", sessionId, text: t }, { kind: "prompt", text: t })
+    sendCommandOptimistic(
+      { type: "prompt.send", sessionId, text: t, ...(viewerId ? { viewerId } : {}) },
+      { kind: "prompt", text: t },
+    )
     setText("")
   }
 

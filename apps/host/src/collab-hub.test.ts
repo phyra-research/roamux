@@ -326,6 +326,18 @@ describe("CollabHub — comment → agent", () => {
     expect(echo?.type === "prompt.echo" && echo.author.userId).toBe("u1")
   })
 
+  test("the echo names the tab that sent the prompt, not another tab of the same user", () => {
+    const { hub, events } = setup()
+    hub.handle({ ...presence("laptop"), label: "dev · Mac" } as CollabCommand, ME)
+    hub.handle({ ...presence("phone"), label: "dev · phone" } as CollabCommand, ME)
+    hub.echoPrompt("s1", "add tests", ME, "m1", "phone")
+    hub.echoPrompt("s1", "add docs", ME, "m2") // older client: no viewerId
+    const labels = events("prompt.echo").map((e) =>
+      e.type === "prompt.echo" ? e.author.label : "",
+    )
+    expect(labels).toEqual(["dev · phone", "user u1"])
+  })
+
   test("dispose stops everything", () => {
     const { hub, emitted } = setup()
     hub.dispose()

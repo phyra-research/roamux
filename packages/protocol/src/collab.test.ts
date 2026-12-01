@@ -147,6 +147,9 @@ describe("collab protocol (#141)", () => {
     const prompt = { type: "prompt.send", sessionId: "s", text: "go" }
     expect(V1Command.safeParse(prompt).success).toBe(true)
     expect(RemoteCommandSchema.safeParse(prompt).success).toBe(true)
+    // The new optional viewerId is stripped by an old host, not rejected.
+    const withViewer = V1Command.safeParse({ ...prompt, viewerId: "tab_1" })
+    expect(withViewer.success && !("viewerId" in withViewer.data)).toBe(true)
     for (const e of [{ type: "assistant.message", text: "hi" }, { type: "agent.completed" }]) {
       expect(V1Event.safeParse(e).success).toBe(true)
       expect(AgentEventSchema.safeParse(e).success).toBe(true)

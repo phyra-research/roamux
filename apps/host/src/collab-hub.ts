@@ -140,6 +140,7 @@ export class CollabHub {
     text: string,
     senderId: string | undefined,
     commandId: string,
+    viewerId?: string,
   ): boolean {
     if (this.disposed || !this.authorize(sessionId, senderId).ok) return false
     const userId = userIdFor(this.opts.policy, senderId)
@@ -148,7 +149,11 @@ export class CollabHub {
     this.opts.emit(sessionId, {
       type: "prompt.echo",
       commandId,
-      author: { userId, label: this.labelFor(sessionId, userId) },
+      // Without a viewerId (older client) don't guess which tab it was.
+      author: {
+        userId,
+        label: viewerId ? this.labelFor(sessionId, userId, viewerId) : defaultLabel(userId),
+      },
       text: truncated ? redacted.slice(0, MAX_ECHO_CHARS) : redacted,
       ...(truncated ? { truncated: true } : {}),
     })
