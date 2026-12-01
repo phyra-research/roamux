@@ -394,7 +394,7 @@ who is present.
 | `presence.leave {viewerId}` | `presence.snapshot` |
 | `comment.post {text ≤ 2000, anchor?: session\|plan_step, toAgent}` | `comment.added {comment}` |
 | `comments.list` (late-join catch-up) | `comments.snapshot` + `presence.snapshot` |
-| `prompt.send` (unchanged) | `prompt.echo {commandId, author, text}`, so other viewers see who steered |
+| `prompt.send` (gains an optional `viewerId`) | `prompt.echo {commandId, author, text}`, so other viewers see who steered |
 
 - **Identity.** `author.userId` is derived from `FrameMeta.senderId`
   (`client:{uid}` / `mcp:{uid}`), never from the frame. `label` is a
