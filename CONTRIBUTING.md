@@ -58,6 +58,24 @@ Starts the **relay + host (mock adapter) + web** together, prefixed logs. Then:
 Run pieces separately if you prefer:
 `bun run dev:relay` · `bun run dev:host` · `bun run dev:web`.
 
+**Parallel sessions.** One host runs several sessions at once (#137). Start a few
+from **+ New** and each one streams on its own. **End** stops one session without
+touching the others. The cap is `HOST_MAX_SESSIONS` (default 8), and a create over
+the cap shows the host's reason in the New Session form, e.g.
+`HOST_MAX_SESSIONS=3 bun run dev:host`.
+
+**Worktree sessions (#138).** Tick **Isolated branch** in New Session to run a
+session in its own git worktree on a new `roamux/s-<hex>` branch. The diff shows only
+that session's changes. Worktrees live in `HOST_WORKTREE_DIR` (default
+`~/.roamux/worktrees`), and the branch is cut from your checkout's last commit
+(uncommitted edits aren't carried over). Approve more repos with a `:`-separated
+`HOST_PROJECTS`, e.g.
+`HOST_PROJECTS=/abs/repo-a:/abs/repo-b bun run dev:host`. Ending a session removes a
+clean worktree but keeps its branch. A worktree with uncommitted changes is kept and
+the UI says so.
+Prompts the mock understands: `permission` (waits for approval), `fail` (run fails),
+and `crash` (the simulated agent process dies mid-run).
+
 ### Level B — a real agent (OpenCode + a model)
 
 Needs OpenCode installed and a model configured (`opencode auth login`). Run the

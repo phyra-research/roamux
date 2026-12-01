@@ -11,7 +11,7 @@ import { useState } from "react"
  * diff.request so we don't hit the host for every view.
  */
 export function DiffView({ sessionId }: { sessionId: string }) {
-  const { files, error, loading, hasLoaded, connected, request } = useDiff(sessionId)
+  const { files, error, loading, hasLoaded, connected, request, branch, base } = useDiff(sessionId)
   const [open, setOpen] = useState(false)
 
   const toggle = () => {
@@ -49,7 +49,9 @@ export function DiffView({ sessionId }: { sessionId: string }) {
         <div className="border-t border-paper-line px-3 py-2">
           {hasLoaded && !error ? (
             <p className="pb-2 text-caption text-text-muted">
-              Uncommitted changes in this project (working tree vs. last commit).
+              {branch
+                ? `Everything on ${branch} vs. ${base ?? "its base"} (this session's own worktree).`
+                : "Uncommitted changes in this project (working tree vs. last commit)."}
             </p>
           ) : null}
           {loading && !hasLoaded ? (
@@ -61,7 +63,9 @@ export function DiffView({ sessionId }: { sessionId: string }) {
             </div>
           ) : files.length === 0 ? (
             <div className="space-y-2 py-1">
-              <p className="py-2 text-caption text-text-muted">No uncommitted changes.</p>
+              <p className="py-2 text-caption text-text-muted">
+                {branch ? "No changes on this branch yet." : "No uncommitted changes."}
+              </p>
               <RefreshButton onClick={request} loading={loading} connected={connected} />
             </div>
           ) : (

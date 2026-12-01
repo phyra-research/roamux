@@ -19,11 +19,18 @@ export type HostConfig = {
   ablyApiKey: string | undefined
   /** How long a pending approval waits before it is auto-denied (#140). */
   approvalTimeoutMs: number
+  /** Max concurrently live agent sessions on this host (HOST_MAX_SESSIONS, #137). */
+  maxSessions: number
+  /** Extra approved project dirs from HOST_PROJECTS (PATH-style list, #138). */
+  extraProjectPaths: string[]
+  /** Host-managed folder for per-session git worktrees (HOST_WORKTREE_DIR, #138). */
+  worktreeDir: string
 }
 
 import { homedir } from "node:os"
-import { join } from "node:path"
+import { delimiter, join } from "node:path"
 import { BAKED_ABLY_KEY, BAKED_API_URL } from "./baked-config.js"
+import { DEFAULT_MAX_SESSIONS } from "./host-session-manager.js"
 
 function env(name: string): string | undefined {
   const v = process.env[name]
@@ -51,8 +58,22 @@ export function loadConfig(): HostConfig {
   if (transport === "ably" && !ablyApiKey) {
     throw new Error("TRANSPORT=ably requires ABLY_API_KEY (or a packaged build)")
   }
+  const maxSessions = Number(env("HOST_MAX_SESSIONS") ?? DEFAULT_MAX_SESSIONS)
+  if (!Number.isInteger(maxSessions) || maxSessions < 1) {
+    throw new Error(
+      `HOST_MAX_SESSIONS must be a positive integer, got "${env("HOST_MAX_SESSIONS")}"`,
+    )
+  }
   // Packaged binaries store state under ~/.roamux so they work from any cwd.
   const defaultDb = IS_PACKAGED ? join(homedir(), ".roamux", "host.sqlite") : ".roamux/host.sqlite"
+  const extraProjectPaths = (env("HOST_PROJECTS") ?? "")
+    .split(delimiter)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => resolve(p))
+  // Under the home dir (even from source), so it is never inside a project's
+  // working tree — running from source, the default project is the cwd.
+  const defaultWorktrees = join(homedir(), ".roamux", "worktrees")
   return {
     relayUrl: env("RELAY_URL") ?? "ws://127.0.0.1:8787",
     hostName: env("HOST_NAME") ?? hostname(),
@@ -66,6 +87,9 @@ export function loadConfig(): HostConfig {
     transport,
     ablyApiKey,
     approvalTimeoutMs: parseTimeout(env("APPROVAL_TIMEOUT_MS")),
+    maxSessions,
+    extraProjectPaths,
+    worktreeDir: resolve(env("HOST_WORKTREE_DIR") ?? defaultWorktrees),
   }
 }
 

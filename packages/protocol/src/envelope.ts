@@ -87,12 +87,43 @@ const ProjectsSnapshotSchema = z.object({
   capabilities: HostCapabilitiesSchema,
 })
 
+/**
+ * The host refused a command (#137) — e.g. the max-concurrent-sessions limit
+ * was hit, or it named a session this host doesn't own. Gives the client
+ * something to render instead of a silent drop. Older clients don't know this
+ * kind; their envelope parse fails and the frame is ignored (no crash).
+ */
+export const CommandRejectedSchema = z.object({
+  kind: z.literal("command.rejected"),
+  /** The rejected command's `type`, e.g. "session.create". */
+  command: z.string(),
+  sessionId: z.string().optional(),
+  reason: z.enum(["limit", "unknown_session", "invalid"]),
+  message: z.string(),
+})
+
+/**
+ * A session ended (#138). Says what happened to its worktree, so a kept dirty
+ * worktree is never silent: `worktree: "kept"` means uncommitted changes are
+ * still on disk on `branch`. Older clients ignore this kind (parse fails).
+ */
+export const SessionClosedSchema = z.object({
+  kind: z.literal("session.closed"),
+  sessionId: z.string(),
+  branch: z.string().optional(),
+  worktree: z.enum(["removed", "kept"]).optional(),
+  uncommittedFiles: z.number().int().nonnegative().optional(),
+  message: z.string(),
+})
+
 export const HostToRelaySchema = z.discriminatedUnion("kind", [
   HostHelloSchema,
   EventMessageSchema,
   SessionsSnapshotSchema,
   HostStateSchema,
   ProjectsSnapshotSchema,
+  CommandRejectedSchema,
+  SessionClosedSchema,
 ])
 
 // ── Direction: relay → client (server-originated control) ────────────────────
@@ -121,6 +152,8 @@ export const RelayToClientSchema = z.discriminatedUnion("kind", [
   SessionsSnapshotSchema,
   HostStateSchema,
   ProjectsSnapshotSchema,
+  CommandRejectedSchema,
+  SessionClosedSchema,
 ])
 
 // ── Enveloped wire types ─────────────────────────────────────────────────────

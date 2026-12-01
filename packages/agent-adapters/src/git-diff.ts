@@ -39,11 +39,21 @@ function git(cwd: string, args: string[]): string | null {
  * included. `[]` when `cwd` isn't a git work tree or git is unavailable.
  */
 export function readGitWorkingTree(cwd: string): ChangedFile[] {
+  return readGitDiff(cwd, "HEAD")
+}
+
+/**
+ * The working tree (committed + uncommitted + untracked) vs `base`, a commit
+ * the HOST chose (e.g. a worktree's recorded base sha, #138) — never wire input.
+ * `[]` when `cwd` isn't a git work tree or git is unavailable.
+ */
+export function readGitDiff(cwd: string, base: string): ChangedFile[] {
   const root = git(cwd, ["rev-parse", "--show-toplevel"])?.trim()
   if (!root) return []
   const q = ["-c", "core.quotepath=false"]
-  const nameStatus = git(root, [...q, "diff", "--name-status", "HEAD"]) ?? ""
-  const fullPatch = git(root, [...q, "diff", "HEAD"]) ?? ""
+  // `--end-of-options` so a base can never be read as a flag.
+  const nameStatus = git(root, [...q, "diff", "--name-status", "--end-of-options", base]) ?? ""
+  const fullPatch = git(root, [...q, "diff", "--end-of-options", base]) ?? ""
   const untracked = (git(root, ["ls-files", "--others", "--exclude-standard", "-z"]) ?? "")
     .split("\0")
     .filter(Boolean)

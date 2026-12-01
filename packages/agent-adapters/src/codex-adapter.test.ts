@@ -294,4 +294,20 @@ describe("CodexAdapter run lifecycle", () => {
     expect(procs[0]?.killed).toContain("SIGTERM")
     await adapter.stop()
   })
+
+  test("closeSession kills only that session's process and forgets it (#137)", async () => {
+    const { spawn, procs } = makeSpawn((args) =>
+      args[0] === "exec" ? { hang: true } : { exit: 0 },
+    )
+    const adapter = new CodexAdapter({ spawn })
+    const a = await adapter.createSession("/tmp/a")
+    const b = await adapter.createSession("/tmp/b")
+    await adapter.sendPrompt(a.id, "task a")
+    await adapter.sendPrompt(b.id, "task b")
+    await adapter.closeSession(a.id)
+    expect(procs[0]?.killed).toContain("SIGTERM")
+    expect(procs[1]?.killed).toEqual([])
+    expect((await adapter.listSessions()).map((s) => s.id)).toEqual([b.id])
+    await adapter.stop()
+  })
 })

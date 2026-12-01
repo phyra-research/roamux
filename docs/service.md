@@ -10,7 +10,7 @@ roamux service status      # is it installed / running?
 roamux service uninstall   # stop and remove it
 ```
 
-`install` reads `HOST_NAME`, `TRANSPORT`, `AGENT_ADAPTER`, `HOST_DB_PATH`, and
+`install` reads `HOST_NAME`, `TRANSPORT`, `AGENT_ADAPTER`, `HOST_DB_PATH`, `HOST_MAX_SESSIONS`, and
 `OPENCODE_URL` from the shell you run it in and bakes them into the unit file.
 `ABLY_API_KEY` is a secret, so it is written to `~/.roamux-live/service.env`
 (mode `0600`) and referenced from there — never inlined into the unit

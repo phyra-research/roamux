@@ -17,6 +17,7 @@ import { useRelay } from "@/lib/relay-provider"
 import { SessionMembersRoot, useSessionMembers } from "@/lib/session-members"
 import type { PendingCommand, PendingCommandKind } from "@/lib/types"
 import type { CommentAnchor } from "@openremote/protocol"
+import { useRouter } from "next/navigation"
 import { use, useEffect, useMemo, useRef, useState } from "react"
 
 const SUGGESTED_PROMPT = "Read README.md and tell me what this project does"
@@ -63,6 +64,7 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
 function SessionView({ sessionId }: { sessionId: string }) {
   const { state, sendCommand, sendCommandOptimistic, retryCommand, viewerId } = useRelay()
   const people = useSessionMembers()
+  const router = useRouter()
   const [text, setText] = useState("")
   const [composerFocused, setComposerFocused] = useState(false)
   const [commentsOpen, setCommentsOpen] = useState(false)
@@ -358,6 +360,20 @@ function SessionView({ sessionId }: { sessionId: string }) {
           loading={abortPending?.status === "pending"}
         >
           Stop
+        </Button>
+        {/* Ends the session for good (#137): stops its agent process and frees
+            the slot. Other sessions on the host are unaffected. */}
+        <Button
+          variant="ghost"
+          size="sm"
+          className="w-full"
+          onClick={() => {
+            sendCommand({ type: "session.close", sessionId })
+            router.back()
+          }}
+          disabled={state.status !== "connected" || !session}
+        >
+          End session
         </Button>
         {abortPending?.status === "failed" ? (
           <div className="flex items-center justify-between gap-2">

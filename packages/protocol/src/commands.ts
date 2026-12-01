@@ -48,6 +48,11 @@ export const RemoteCommandSchema = z
       initialPrompt: z.string().optional(),
       /** #140: optional checkpoints to apply before the first prompt runs. */
       checkpoints: CheckpointConfigSchema.optional(),
+      // Run the session in its own git worktree on a fresh branch (#138). Opt-in;
+      // only offered for projects whose ProjectInfo says `worktrees: true`, so a
+      // new client never sends it to an old host (which would strip it and run in
+      // the main checkout).
+      worktree: z.boolean().optional(),
     }),
     z.object({
       // Ask the host to (re)send its current session list. Cheap, idempotent.
@@ -63,6 +68,13 @@ export const RemoteCommandSchema = z
       // Ask the host to (re)send its approved projects + installed harnesses, so
       // the New Session UI can populate its pickers.
       type: z.literal("projects.list"),
+    }),
+    z.object({
+      // End a session (#137): stop its run, release its subprocess, free its slot
+      // under the host's max-concurrent-sessions limit. Other sessions are
+      // untouched. Unlike session.abort, the session is gone afterwards.
+      type: z.literal("session.close"),
+      sessionId: z.string(),
     }),
     z.object({
       // #140: set this session's checkpoints (pause before plan / file writes /

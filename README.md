@@ -108,6 +108,11 @@ which prompts the others sent, and a shared comments panel. A comment can also
 go to the agent: it is queued and becomes part of the agent's next turn
 (`docs/beta-architecture.md` §8.2).
 
+`HOST_MAX_SESSIONS=<n>` caps how many agent sessions run at once (default 8).
+`HOST_PROJECTS=<dir>:<dir>` approves more repos, and `HOST_WORKTREE_DIR=<dir>` sets
+where per-session git worktrees live (default `~/.roamux/worktrees`). Tick
+**Isolated branch** when starting a session to give it its own worktree and branch.
+
 ## How it works
 
 ```

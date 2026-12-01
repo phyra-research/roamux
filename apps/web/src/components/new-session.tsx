@@ -33,7 +33,33 @@ export function NewSession({ hostId, onClose }: { hostId: string; onClose: () =>
   const [projectId, setProjectId] = useState("")
   const [harnessType, setHarnessType] = useState("")
   const [prompt, setPrompt] = useState("")
+  /** Run in its own git worktree + branch (#138); only for projects that support it. */
+  const [isolated, setIsolated] = useState(false)
   const [starting, setStarting] = useState(false)
+  /** When we sent session.create, and how many sessions existed then. */
+  const [sent, setSent] = useState<{ at: number; count: number } | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  // Resolve a pending create (#137): a new session showed up → close; the host
+  // refused (e.g. it's at its concurrent-session limit) → stay open and say why.
+  useEffect(() => {
+    if (!sent) return
+    const r = state.rejection
+    if (r && r.command === "session.create" && r.at >= sent.at) {
+      setError(r.message)
+      setStarting(false)
+      setSent(null)
+    } else if (state.sessions.length > sent.count) {
+      onClose()
+    }
+  }, [sent, state.rejection, state.sessions.length, onClose])
+
+  // Fallback: no reply at all (old host / dropped frame) — close as before.
+  useEffect(() => {
+    if (!sent) return
+    const t = setTimeout(onClose, 4000)
+    return () => clearTimeout(t)
+  }, [sent, onClose])
 
   // Ask the host for its projects + harnesses. Keep asking (every 1.5s) until
   // they arrive — robust against connection-timing races: the send is a no-op
@@ -60,19 +86,23 @@ export function NewSession({ hostId, onClose }: { hostId: string; onClose: () =>
   }, [caps, projectId, harnessType, hostId])
 
   const ready = projectId && harnessType && !starting
+  const canIsolate = caps?.projects.find((p) => p.id === projectId)?.worktrees === true
 
   function start() {
     if (!ready) return
     setStarting(true)
+    setError(null)
+    setSent({ at: Date.now(), count: state.sessions.length })
     writeLastProject(hostId, projectId)
     sendCommand({
       type: "session.create",
       projectId,
       harnessType,
       ...(prompt.trim() ? { initialPrompt: prompt.trim() } : {}),
+      ...(isolated && canIsolate ? { worktree: true } : {}),
     })
-    // The host replies with a fresh sessions snapshot; close and let the list update.
-    setTimeout(onClose, 400)
+    // The host replies with a fresh sessions snapshot (or command.rejected);
+    // the effects above close the form or show the error.
   }
 
   return (
@@ -140,6 +170,24 @@ export function NewSession({ hostId, onClose }: { hostId: string; onClose: () =>
             )}
           </Field>
 
+          {canIsolate ? (
+            <label className="flex items-start gap-2 text-body text-text">
+              <input
+                type="checkbox"
+                checked={isolated}
+                onChange={(e) => setIsolated(e.target.checked)}
+                className="mt-1 accent-accent"
+              />
+              <span>
+                Isolated branch
+                <span className="block text-caption text-text-muted">
+                  Own git worktree on a new branch, cut from the last commit; your checkout is
+                  untouched.
+                </span>
+              </span>
+            </label>
+          ) : null}
+
           <Field label="Task">
             <textarea
               value={prompt}
@@ -149,6 +197,8 @@ export function NewSession({ hostId, onClose }: { hostId: string; onClose: () =>
               className="w-full resize-none rounded-lg border border-paper-line bg-paper px-3 py-2 text-body text-text outline-none focus:border-accent"
             />
           </Field>
+
+          {error ? <p className="text-caption text-error">{error}</p> : null}
 
           <Button
             variant="primary"

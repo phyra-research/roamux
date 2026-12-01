@@ -138,6 +138,14 @@ export class ClaudeCodeAdapter implements HarnessAdapter {
     this.running.get(sessionId)?.kill("SIGTERM")
   }
 
+  /** Kill this session's subprocess (if any) and forget it; others untouched. */
+  async closeSession(sessionId: string): Promise<void> {
+    this.running.get(sessionId)?.kill("SIGTERM")
+    this.running.delete(sessionId)
+    this.sessions.delete(sessionId)
+    this.finished.delete(sessionId)
+  }
+
   async requestDiff(_sessionId: string): Promise<DiffSnapshot> {
     // Claude Code edits files on disk directly, so the git working tree of the
     // session's cwd is the source of truth for what changed.
