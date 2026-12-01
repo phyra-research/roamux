@@ -252,6 +252,45 @@ export async function hostCredentialIsValid(
   return rows.length > 0
 }
 
+/**
+ * The owner of an ACTIVE host credential, or null. Used by host-authenticated
+ * routes (#139) so the user scope comes from the credential, never from the
+ * request body.
+ */
+export async function getHostOwnerByCredential(
+  hostId: string,
+  credentialHash: string,
+  sql: Sql = db(),
+): Promise<string | null> {
+  const rows = await sql`
+    SELECT h.user_id AS "userId" FROM host_credentials hc
+    JOIN hosts h ON h.id = hc.host_id
+    WHERE hc.host_id = ${hostId} AND hc.credential_hash = ${credentialHash}
+      AND hc.revoked_at IS NULL AND h.revoked_at IS NULL
+  `
+  return (rows[0]?.userId as string | undefined) ?? null
+}
+
+/**
+ * Tag a host as provisioned (#139): provider, the provider's machine ref, and
+ * trust tier, merged into `capabilities.provisioned`. Metadata only: never a
+ * path or a secret. Ownership-scoped.
+ */
+export async function setHostProvisioned(
+  hostId: string,
+  userId: string,
+  meta: { provider: string; ref: string; trustTier: string; createdAt: string },
+  sql: Sql = db(),
+): Promise<boolean> {
+  const rows = await sql`
+    UPDATE hosts
+    SET capabilities = capabilities || jsonb_build_object('provisioned', ${sql.json(meta)}::jsonb)
+    WHERE id = ${hostId} AND user_id = ${userId} AND revoked_at IS NULL
+    RETURNING id
+  `
+  return rows.length > 0
+}
+
 // ── MCP OAuth (remote-auth state) ─────────────────────────────────────────────
 // roamux as a thin OAuth authorization server for the MCP endpoint. Login is
 // delegated to Supabase; these tables hold only OAuth plumbing (registered
