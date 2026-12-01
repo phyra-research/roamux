@@ -2,19 +2,26 @@
 
 import { AppHeader } from "@/components/app-header"
 import { CheckpointsControl } from "@/components/checkpoints-control"
+import { CommentsPanel } from "@/components/comments-panel"
 import { DiffView } from "@/components/diff-view"
 import { EventLine } from "@/components/event-line"
 import { PermissionCard } from "@/components/permission-card"
+import { PresenceBar } from "@/components/presence-bar"
 import { StatusStrip, deriveStatusStrip } from "@/components/status-strip"
 import { ToolCallCard, groupTimelineEntries } from "@/components/tool-call"
 import { StreamingBox, type Turn, TurnBlock, groupIntoTurns } from "@/components/turn"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import type { TeammatePrompt } from "@/lib/collab-state"
 import { useRelay } from "@/lib/relay-provider"
+import { SessionMembersRoot, useSessionMembers } from "@/lib/session-members"
 import type { PendingCommand, PendingCommandKind } from "@/lib/types"
+import type { CommentAnchor } from "@openremote/protocol"
 import { use, useEffect, useMemo, useRef, useState } from "react"
 
 const SUGGESTED_PROMPT = "Read README.md and tell me what this project does"
+/** #141: presence heartbeat; the host expires a viewer after ~45s of silence. */
+const PRESENCE_HEARTBEAT_MS = 20_000
 
 /** Ordered feed row: a real turn, or a locally-echoed pending prompt (#111)
  * interleaved by timestamp so a new send lands in the right spot relative to
@@ -22,6 +29,7 @@ const SUGGESTED_PROMPT = "Read README.md and tell me what this project does"
 type FeedRow =
   | { kind: "turn"; at: number; turn: Turn }
   | { kind: "echo"; at: number; pending: PendingCommand }
+  | { kind: "teammate"; at: number; prompt: TeammatePrompt }
 
 function turnStartTime(turn: Turn): number {
   const first = turn.items[0]
@@ -45,9 +53,20 @@ function latestPending(
 
 export default function SessionPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
-  const sessionId = decodeURIComponent(id)
-  const { state, sendCommand, sendCommandOptimistic, retryCommand } = useRelay()
+  return (
+    <SessionMembersRoot>
+      <SessionView sessionId={decodeURIComponent(id)} />
+    </SessionMembersRoot>
+  )
+}
+
+function SessionView({ sessionId }: { sessionId: string }) {
+  const { state, sendCommand, sendCommandOptimistic, retryCommand, viewerId } = useRelay()
+  const people = useSessionMembers()
   const [text, setText] = useState("")
+  const [composerFocused, setComposerFocused] = useState(false)
+  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [commentAnchor, setCommentAnchor] = useState<CommentAnchor | undefined>()
   const streamEndRef = useRef<HTMLDivElement>(null)
 
   const session = state.sessions.find((s) => s.id === sessionId)
@@ -93,11 +112,58 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
       )
     : undefined
 
+  const teammatePrompts = state.teammatePrompts[sessionId]
   const feedRows = useMemo<FeedRow[]>(() => {
     const rows: FeedRow[] = turns.map((turn) => ({ kind: "turn", at: turnStartTime(turn), turn }))
     for (const p of pendingPrompts) rows.push({ kind: "echo", at: p.createdAt, pending: p })
+    for (const p of teammatePrompts ?? []) rows.push({ kind: "teammate", at: p.at, prompt: p })
     return rows.sort((a, b) => a.at - b.at)
-  }, [turns, pendingPrompts])
+  }, [turns, pendingPrompts, teammatePrompts])
+  const commentPending = latestPending(state.pendingCommands, sessionId, "comment")
+
+  // ── #141 presence: heartbeat while this tab is on the session ─────────────
+  const connected = state.status === "connected"
+  const steering = composerFocused || text.trim().length > 0
+  const label = people.selfLabel()
+  useEffect(() => {
+    if (!connected || !viewerId) return
+    const beat = () => {
+      if (document.visibilityState === "hidden") return
+      sendCommand({
+        type: "presence.update",
+        sessionId,
+        viewerId,
+        state: steering ? "steering" : "viewing",
+        label,
+      })
+    }
+    beat()
+    const timer = setInterval(beat, PRESENCE_HEARTBEAT_MS)
+    // Coming back to the tab re-announces right away (hiding sends a leave).
+    document.addEventListener("visibilitychange", beat)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", beat)
+    }
+  }, [connected, viewerId, sessionId, steering, label, sendCommand])
+  useEffect(() => {
+    if (!connected || !viewerId) return
+    const leave = () => sendCommand({ type: "presence.leave", sessionId, viewerId })
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") leave()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    window.addEventListener("pagehide", leave)
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility)
+      window.removeEventListener("pagehide", leave)
+      leave()
+    }
+  }, [connected, viewerId, sessionId, sendCommand])
+  // Catch up on comments (+ presence) for this session.
+  useEffect(() => {
+    if (connected) sendCommand({ type: "comments.list", sessionId })
+  }, [connected, sessionId, sendCommand])
 
   // Ask the host for a fresh session list on mount (covers deep links).
   useEffect(() => {
@@ -130,6 +196,8 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
         <div className="text-caption text-text-muted">{session?.model ?? "agent"}</div>
       </div>
 
+      <PresenceBar members={state.presence[sessionId]} myViewerId={viewerId} />
+
       <StatusStrip state={statusState} model={session?.model} streaming={streaming.length > 0} />
 
       <main className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
@@ -143,6 +211,32 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
               { kind: "checkpoints" },
             )
           }
+        />
+        <CommentsPanel
+          sessionId={sessionId}
+          comments={state.comments[sessionId] ?? []}
+          supported={state.collabSupported[sessionId] === true}
+          pending={commentPending}
+          anchor={commentAnchor}
+          onClearAnchor={() => setCommentAnchor(undefined)}
+          open={commentsOpen}
+          onOpenChange={setCommentsOpen}
+          onRetry={retryCommand}
+          onPost={(body, toAgent) => {
+            sendCommandOptimistic(
+              {
+                type: "comment.post",
+                sessionId,
+                viewerId,
+                text: body,
+                toAgent,
+                label,
+                ...(commentAnchor ? { anchor: commentAnchor } : {}),
+              },
+              { kind: "comment" },
+            )
+            setCommentAnchor(undefined)
+          }}
         />
 
         {isLoadingSession ? (
@@ -165,6 +259,12 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
             {feedRows.map((row) =>
               row.kind === "echo" ? (
                 <PromptEcho key={row.pending.id} pending={row.pending} onRetry={retryCommand} />
+              ) : row.kind === "teammate" ? (
+                <TeammatePromptLine
+                  key={row.prompt.commandId}
+                  prompt={row.prompt}
+                  author={people.describeAuthor(row.prompt.author)}
+                />
               ) : (
                 <TurnBlock key={row.turn.key}>
                   {row.turn.items.map((item) =>
@@ -192,6 +292,14 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
                 permission={permission}
                 pending={permissionPending}
                 onRetry={retryCommand}
+                onCommentStep={(stepIndex) => {
+                  setCommentAnchor({
+                    kind: "plan_step",
+                    permissionId: permission.permissionId,
+                    stepIndex,
+                  })
+                  setCommentsOpen(true)
+                }}
                 onRespond={(response, feedback) =>
                   sendCommandOptimistic(
                     {
@@ -218,6 +326,8 @@ export default function SessionPage({ params }: { params: Promise<{ id: string }
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onFocus={() => setComposerFocused(true)}
+            onBlur={() => setComposerFocused(false)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault()
@@ -290,6 +400,19 @@ function PromptEcho({
           </Button>
         </div>
       ) : null}
+    </div>
+  )
+}
+
+/** A prompt another viewer of this session sent (#141), with who sent it. */
+function TeammatePromptLine({ prompt, author }: { prompt: TeammatePrompt; author: string }) {
+  return (
+    <div className="space-y-1 text-right">
+      <div className="text-caption text-text-muted">{author} steered</div>
+      <div className="whitespace-pre-wrap text-body leading-relaxed text-text-muted">
+        {prompt.text}
+        {prompt.truncated ? "…" : ""}
+      </div>
     </div>
   )
 }
