@@ -2,9 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { MockAgentAdapter } from "@openremote/agent-adapters"
 import {
   type AgentEvent,
+  type FrameMeta,
+  HostToRelayEnvelopeSchema,
   type RelayToClientEnvelope,
   RelayToClientEnvelopeSchema,
   type RemoteCommand,
+  type Transport,
   createEnvelope,
   parseWith,
   serialize,
@@ -398,5 +401,218 @@ describe("vertical slice (milestone 1)", () => {
     expect(types).toContain("assistant.message")
     expect(types).toContain("agent.completed")
     client.close()
+  })
+  // ── #140 approvals ────────────────────────────────────────────────────────
+
+  /** A host + paired client on their own token, for approval scenarios. */
+  async function approvalRig(token: string) {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 5 })
+    await a.start()
+    const conn = new RelayConnection({
+      relayUrl: `ws://127.0.0.1:${port}`,
+      manager: managerFor(a),
+      store: new HostStore(":memory:"),
+      deviceId: `host-${token}`,
+      pairingToken: token,
+      hostInfo: () => ({
+        deviceId: `host-${token}`,
+        name: "approvals-mac",
+        online: true,
+        adapter: "mock",
+        activeSessions: 1,
+      }),
+    })
+    conn.start()
+    await new Promise((r) => setTimeout(r, 150))
+    const client = new TestClient(`ws://127.0.0.1:${port}/client`)
+    await client.open()
+    client.pair(token)
+    await new Promise((r) => setTimeout(r, 80))
+    const done = async () => {
+      client.close()
+      conn.stop()
+      await a.stop()
+    }
+    return { a, conn, client, done }
+  }
+
+  const count = (c: TestClient, type: AgentEvent["type"]) =>
+    c.events.filter((e) => e.event.type === type).length
+
+  test("checkpoint prompt: redacted command, deny + feedback reaches the next turn", async () => {
+    const { a, client, done } = await approvalRig("approvals-feedback")
+    const S = "mock-session-1"
+
+    client.command({
+      type: "checkpoints.set",
+      sessionId: S,
+      checkpoints: { plan: false, fileWrite: false, command: true },
+    })
+    await client.waitForEvent((t) => t.includes("checkpoints.updated"))
+    const updated = client.events.find((e) => e.event.type === "checkpoints.updated")?.event
+    expect(updated?.type === "checkpoints.updated" && updated.supported).toBe(true)
+
+    client.command({ type: "prompt.send", sessionId: S, text: "run the secret tests" })
+    await client.waitForEvent((t) => t.includes("permission.requested"))
+    const req = client.events.find((e) => e.event.type === "permission.requested")?.event
+    if (req?.type !== "permission.requested") throw new Error("expected a request")
+    expect(req.checkpoint).toBe("command")
+    expect(req.action?.kind).toBe("command")
+    // The fake GitHub token never reaches the client.
+    expect(JSON.stringify(req)).not.toContain("ghp_")
+    expect(JSON.stringify(req)).toContain("[REDACTED]")
+
+    client.command({
+      type: "permission.respond",
+      sessionId: S,
+      permissionId: req.permissionId,
+      response: "deny",
+      feedback: "just run the linter instead",
+    })
+    // Run 1 ends, then the feedback arrives as run 2's prompt. That prompt quotes
+    // the declined command, so the still-enabled command checkpoint pauses again.
+    await client.waitForEvent((t) => t.filter((x) => x === "permission.requested").length >= 2)
+
+    const resolvedEvents = client.events.filter((e) => e.event.type === "permission.resolved")
+    expect(resolvedEvents).toHaveLength(1)
+    expect(count(client, "agent.completed")).toBe(1)
+    expect(resolvedEvents[0]?.event).toMatchObject({
+      response: "deny",
+      feedback: "just run the linter instead",
+      reason: "user",
+    })
+    expect(a.prompts).toHaveLength(2)
+    expect(a.prompts[1]?.text).toContain("just run the linter instead")
+    expect(a.prompts[1]?.text).not.toContain("ghp_")
+
+    // Stopping the session settles the second pending approval cleanly.
+    client.command({ type: "session.abort", sessionId: S })
+    await client.waitForEvent((t) => t.filter((x) => x === "permission.resolved").length >= 2)
+    const last = client.events.filter((e) => e.event.type === "permission.resolved").at(-1)
+    expect(last?.event).toMatchObject({ response: "deny", reason: "session_stopped" })
+    await done()
+  })
+
+  test("old client: plain allow/deny (no feedback) still works", async () => {
+    const { a, client, done } = await approvalRig("approvals-legacy")
+    const S = "mock-session-1"
+    client.command({ type: "prompt.send", sessionId: S, text: "ask permission then test" })
+    await client.waitForEvent((t) => t.includes("permission.requested"))
+    const req = client.events.find((e) => e.event.type === "permission.requested")?.event
+    if (req?.type !== "permission.requested") throw new Error("expected a request")
+    // Exactly the v1 command shape.
+    client.command({
+      type: "permission.respond",
+      sessionId: S,
+      permissionId: req.permissionId,
+      response: "deny",
+    })
+    await client.waitForEvent((t) => t.includes("agent.completed"))
+    await new Promise((r) => setTimeout(r, 60))
+    expect(count(client, "permission.resolved")).toBe(1)
+    expect(count(client, "terminal.output")).toBe(0)
+    expect(a.prompts).toHaveLength(1) // no follow-up turn without feedback
+    await done()
+  })
+})
+
+/** In-memory Transport that lets a test inject frames with sender metadata. */
+class FakeTransport implements Transport {
+  readonly sent: string[] = []
+  isOpen = false
+  private onMsg: Array<(f: string, m?: FrameMeta) => void> = []
+  private onOpenH: Array<() => void> = []
+  connect(): void {
+    this.isOpen = true
+    for (const h of this.onOpenH) h()
+  }
+  send(frame: string): void {
+    this.sent.push(frame)
+  }
+  onMessage(h: (f: string, m?: FrameMeta) => void): () => void {
+    this.onMsg.push(h)
+    return () => {}
+  }
+  onOpen(h: () => void): () => void {
+    this.onOpenH.push(h)
+    return () => {}
+  }
+  onClose(): () => void {
+    return () => {}
+  }
+  close(): void {
+    this.isOpen = false
+  }
+  deliver(command: RemoteCommand, meta: FrameMeta): void {
+    const frame = serialize(createEnvelope({ kind: "command", command }, { deviceId: "browser" }))
+    for (const h of this.onMsg) h(frame, meta)
+  }
+  events(): AgentEvent[] {
+    const out: AgentEvent[] = []
+    for (const raw of this.sent) {
+      const p = parseWith(HostToRelayEnvelopeSchema, raw)
+      if (p.ok && p.value.message.kind === "event") out.push(p.value.message.event)
+    }
+    return out
+  }
+}
+
+describe("approvals over an identified transport (#140)", () => {
+  test("a response from another user is rejected; the owner's is accepted", async () => {
+    const a = new MockAgentAdapter({ seedSession: true, stepMs: 5 })
+    await a.start()
+    const t = new FakeTransport()
+    const conn = new RelayConnection({
+      relayUrl: "unused",
+      manager: managerFor(a),
+      store: new HostStore(":memory:"),
+      deviceId: "host-ably",
+      pairingToken: "unused",
+      hostInfo: () => ({
+        deviceId: "host-ably",
+        name: "ably-mac",
+        online: true,
+        adapter: "mock",
+        activeSessions: 1,
+      }),
+      createTransport: () => t,
+      approvalPolicy: { kind: "owner", ownerUserId: "u1" },
+    })
+    conn.start()
+    const S = "mock-session-1"
+    const waitFor = async (pred: () => boolean) => {
+      const deadline = Date.now() + 4000
+      while (!pred() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10))
+      expect(pred()).toBe(true)
+    }
+
+    t.deliver(
+      { type: "prompt.send", sessionId: S, text: "ask permission then test" },
+      {
+        senderId: "client:u1",
+      },
+    )
+    await waitFor(() => t.events().some((e) => e.type === "permission.requested"))
+    const req = t.events().find((e) => e.type === "permission.requested")
+    if (req?.type !== "permission.requested") throw new Error("expected a request")
+    const respond: RemoteCommand = {
+      type: "permission.respond",
+      sessionId: S,
+      permissionId: req.permissionId,
+      response: "allow",
+    }
+
+    t.deliver(respond, { senderId: "client:u2" })
+    await new Promise((r) => setTimeout(r, 60))
+    expect(t.events().some((e) => e.type === "permission.resolved")).toBe(false)
+    expect(conn.approvals.pendingCount(S)).toBe(1)
+
+    t.deliver(respond, { senderId: "client:u1" })
+    await waitFor(() => t.events().some((e) => e.type === "agent.completed"))
+    expect(t.events().filter((e) => e.type === "permission.resolved")).toHaveLength(1)
+    expect(t.events().some((e) => e.type === "terminal.output")).toBe(true)
+
+    conn.stop()
+    await a.stop()
   })
 })

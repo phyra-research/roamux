@@ -1,4 +1,12 @@
-import type { AgentSession, ChangedFile, DiffSnapshot } from "@openremote/protocol"
+import type {
+  AgentEvent,
+  AgentSession,
+  ApprovalAction,
+  ChangedFile,
+  CheckpointConfig,
+  CheckpointKind,
+  DiffSnapshot,
+} from "@openremote/protocol"
 import { newId } from "@openremote/protocol"
 import { EventQueue } from "./event-queue.js"
 import type { HarnessAdapter, SessionEvent } from "./types.js"
@@ -39,7 +47,16 @@ const DEFAULT_MOCK_DIFF: ChangedFile[] = [
  * Behavior is controlled by keywords in the prompt so tests can drive specific
  * paths:
  *   - contains "permission" → emits a permission.requested and waits for a reply
+ *   - contains "edit"       → performs an edit of src/auth.ts
+ *   - contains "test"       → runs `bun test` (a command)
+ *   - contains "secret"     → the command carries a fake token (redaction demo)
  *   - contains "fail"       → emits agent.failed
+ *
+ * Checkpoints (#140, via setCheckpoints) pause with a structured approval:
+ *   - plan      → before any tool, with the step list
+ *   - fileWrite → before the edit, with its diff
+ *   - command   → before the command, with the command line
+ * A deny ends the run; the host routes any feedback into the next turn.
  * Everything is timed with small delays so the UI shows a live stream.
  */
 export class MockAgentAdapter implements HarnessAdapter {
@@ -57,6 +74,9 @@ export class MockAgentAdapter implements HarnessAdapter {
   private readonly sessions = new Map<string, AgentSession>()
   private readonly aborters = new Map<string, AbortController>()
   private readonly pendingPermissions = new Map<string, (r: "allow" | "deny") => void>()
+  private readonly checkpoints = new Map<string, CheckpointConfig>()
+  /** Every prompt received, in order (lets tests see feedback arrive as a turn). */
+  readonly prompts: Array<{ sessionId: string; text: string }> = []
   private readonly stepMs: number
 
   /** Diff returned by requestDiff(); overridable via seedDiff/seedDiffError. */
@@ -112,6 +132,7 @@ export class MockAgentAdapter implements HarnessAdapter {
         status: "idle",
       })
     }
+    this.prompts.push({ sessionId, text })
     // Run the scripted response without blocking the command handler.
     void this.runScript(sessionId, text)
   }
@@ -140,6 +161,7 @@ export class MockAgentAdapter implements HarnessAdapter {
     sessionId: string,
     permissionId: string,
     response: "allow" | "deny",
+    _feedback?: string,
   ): Promise<void> {
     const resolver = this.pendingPermissions.get(permissionId)
     if (resolver) {
@@ -147,6 +169,10 @@ export class MockAgentAdapter implements HarnessAdapter {
       this.emit(sessionId, { type: "permission.resolved", permissionId, response })
       resolver(response)
     }
+  }
+
+  setCheckpoints(sessionId: string, checkpoints: CheckpointConfig): void {
+    this.checkpoints.set(sessionId, checkpoints)
   }
 
   events(): AsyncIterable<SessionEvent> {
@@ -175,6 +201,15 @@ export class MockAgentAdapter implements HarnessAdapter {
     this.setStatus(sessionId, "running")
 
     try {
+      if (this.checkpoints.get(sessionId)?.plan) {
+        const ok = await this.gate(sessionId, ac.signal, {
+          description: "Approve plan before execution",
+          action: { kind: "plan", steps: this.planFor(prompt) },
+          checkpoint: "plan",
+        })
+        if (!ok) return this.declined(sessionId, ac.signal, "Okay — I won't follow that plan.")
+      }
+
       await this.delay(ac.signal)
       const readCallId = `call-${newId().slice(0, 8)}`
       this.emit(sessionId, {
@@ -213,27 +248,48 @@ export class MockAgentAdapter implements HarnessAdapter {
         this.emit(sessionId, { type: "assistant.delta", text: chunk })
       }
 
-      if (/permission/i.test(prompt)) {
-        const permissionId = `perm-${newId().slice(0, 8)}`
-        this.setStatus(sessionId, "waiting")
-        this.emit(sessionId, { type: "agent.waiting" })
-        this.emit(sessionId, {
-          type: "permission.requested",
-          permissionId,
-          description: "Run: bun test",
-          tool: "bash",
-          input: { command: "bun test" },
-        })
-        const decision = await this.waitForPermission(permissionId, ac.signal)
-        this.setStatus(sessionId, "running")
-        if (decision === "deny") {
-          await this.delay(ac.signal)
-          this.emit(sessionId, {
-            type: "assistant.message",
-            text: "Understood — I won't run the tests.",
+      const wantsEdit = /edit/i.test(prompt)
+      const wantsCommand = /permission|test/i.test(prompt)
+      const cp = this.checkpoints.get(sessionId)
+
+      if (wantsEdit) {
+        const patch = DEFAULT_MOCK_DIFF[0]?.patch ?? ""
+        const action: ApprovalAction = { kind: "file_edit", path: "src/auth.ts", diff: patch }
+        if (cp?.fileWrite) {
+          const ok = await this.gate(sessionId, ac.signal, {
+            description: "Edit src/auth.ts",
+            tool: "edit",
+            action,
+            checkpoint: "file_write",
           })
-          this.finish(sessionId)
-          return
+          if (!ok) return this.declined(sessionId, ac.signal, "I won't make that edit.")
+        }
+        const editCallId = `call-${newId().slice(0, 8)}`
+        this.emit(sessionId, {
+          type: "tool.started",
+          tool: "edit",
+          callId: editCallId,
+          input: { path: "src/auth.ts" },
+        })
+        await this.delay(ac.signal)
+        this.emit(sessionId, { type: "tool.completed", tool: "edit", callId: editCallId })
+        this.emit(sessionId, { type: "file.changed", path: "src/auth.ts" })
+      }
+
+      if (wantsCommand) {
+        const command = /secret/i.test(prompt)
+          ? "GITHUB_TOKEN=ghp_mockMockMockMockMockMockMockMock1234 bun test"
+          : "bun test"
+        // Legacy keyword path keeps its old shape (no checkpoint), now with an action.
+        if (cp?.command || /permission/i.test(prompt)) {
+          const ok = await this.gate(sessionId, ac.signal, {
+            description: `Run: ${command}`,
+            tool: "bash",
+            input: { command },
+            action: { kind: "command", command },
+            ...(cp?.command ? { checkpoint: "command" as const } : {}),
+          })
+          if (!ok) return this.declined(sessionId, ac.signal, "Understood — I won't run the tests.")
         }
         await this.delay(ac.signal)
         this.emit(sessionId, { type: "terminal.output", text: "✓ 10 pass, 0 fail" })
@@ -266,6 +322,46 @@ export class MockAgentAdapter implements HarnessAdapter {
     } finally {
       this.aborters.delete(sessionId)
     }
+  }
+
+  /** The steps the scripted run will take for this prompt. */
+  private planFor(prompt: string): string[] {
+    const steps = ["Read README.md", "Search the code for auth"]
+    if (/edit/i.test(prompt)) steps.push("Edit src/auth.ts")
+    if (/permission|test/i.test(prompt)) steps.push("Run bun test")
+    return steps
+  }
+
+  /**
+   * Pause for approval: emit agent.waiting + a structured permission.requested
+   * and wait for the answer. Resolves true on allow, false on deny.
+   */
+  private async gate(
+    sessionId: string,
+    signal: AbortSignal,
+    req: {
+      description: string
+      tool?: string
+      input?: unknown
+      action: ApprovalAction
+      checkpoint?: CheckpointKind
+    },
+  ): Promise<boolean> {
+    const permissionId = `perm-${newId().slice(0, 8)}`
+    this.setStatus(sessionId, "waiting")
+    this.emit(sessionId, { type: "agent.waiting" })
+    const event: AgentEvent = { type: "permission.requested", permissionId, ...req }
+    this.emit(sessionId, event)
+    const decision = await this.waitForPermission(permissionId, signal)
+    this.setStatus(sessionId, "running")
+    return decision === "allow"
+  }
+
+  /** End the run politely after a deny. */
+  private async declined(sessionId: string, signal: AbortSignal, text: string): Promise<void> {
+    await this.delay(signal)
+    this.emit(sessionId, { type: "assistant.message", text })
+    this.finish(sessionId)
   }
 
   private finish(sessionId: string): void {

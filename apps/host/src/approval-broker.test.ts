@@ -11,9 +11,8 @@ import {
 } from "./approval-broker.js"
 import { REDACTED, createRedactor } from "./redact.js"
 
-/** MockAgentAdapter that records what the host tells it. */
+/** MockAgentAdapter that records what the host tells it without running a script. */
 class SpyAdapter extends MockAgentAdapter {
-  prompts: Array<{ sessionId: string; text: string }> = []
   answers: Array<{ id: string; response: string; feedback?: string }> = []
   override async sendPrompt(sessionId: string, text: string): Promise<void> {
     this.prompts.push({ sessionId, text })
