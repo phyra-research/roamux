@@ -155,6 +155,7 @@ packages/
   protocol/        Zod envelopes, commands/events, Transport (WS + Ably), channels.
   agent-adapters/  HarnessAdapter interface + MockAgentAdapter + OpenCodeAdapter.
   db/              Postgres (postgres.js) schema, migration runner, typed repos.
+  provisioners/    HostProvisioner seam (#139): Local / Prime Intellect / Sail cloud hosts.
 supabase/          config.toml + migrations/ (control-plane schema; also prod migrations).
 scripts/           dev orchestration, check.ts, build-cli.ts.
 docs/              architecture.md (V0) + beta-architecture.md (live design of record).

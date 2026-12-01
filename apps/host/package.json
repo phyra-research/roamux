@@ -19,7 +19,8 @@
     "@openremote/protocol": "workspace:*",
     "@openremote/agent-adapters": "workspace:*",
     "@opencode-ai/sdk": "1.18.25",
-    "zod": "^3.24.1"
+    "zod": "^3.24.1",
+    "@openremote/provisioners": "workspace:*"
   },
   "devDependencies": {
     "@openremote/relay": "workspace:*"

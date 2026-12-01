@@ -10,10 +10,12 @@ import {
   createHostCredential,
   getDeviceAuthByDeviceCode,
   getHostForUser,
+  getHostOwnerByCredential,
   hostCredentialIsValid,
   listHostsForUser,
   renameHost,
   revokeHost,
+  setHostProvisioned,
   updateHostStatus,
   upsertUserByAuthSubject,
 } from "./repos.js"
@@ -160,6 +162,25 @@ maybe("repos against real Postgres", () => {
     const consumed = await getDeviceAuthByDeviceCode(da.deviceCode, sql!)
     expect(consumed?.status).toBe("consumed")
     expect(consumed?.hostSecret).toBeNull()
+  })
+
+  test("provisioned hosts (#139): owner from credential, tag is owner-scoped", async () => {
+    const owner = await upsertUserByAuthSubject(crypto.randomUUID(), null, sql!)
+    const other = await upsertUserByAuthSubject(crypto.randomUUID(), null, sql!)
+    const host = await createHost({ userId: owner.id, name: "cloud" }, sql!)
+    await createHostCredential(host.id, "hash-cloud", sql!)
+
+    expect(await getHostOwnerByCredential(host.id, "hash-cloud", sql!)).toBe(owner.id)
+    expect(await getHostOwnerByCredential(host.id, "wrong", sql!)).toBeNull()
+
+    const meta = { provider: "local", ref: "r1", trustTier: "local", createdAt: "2026-12-01" }
+    expect(await setHostProvisioned(host.id, other.id, meta, sql!)).toBe(false)
+    expect(await setHostProvisioned(host.id, owner.id, meta, sql!)).toBe(true)
+    const row = await getHostForUser(host.id, owner.id, sql!)
+    expect(row?.capabilities.provisioned).toEqual(meta)
+
+    await revokeHost(host.id, owner.id, sql!)
+    expect(await getHostOwnerByCredential(host.id, "hash-cloud", sql!)).toBeNull()
   })
 })
 

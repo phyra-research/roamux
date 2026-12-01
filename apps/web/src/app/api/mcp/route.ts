@@ -2,6 +2,7 @@ import { listHostsForUser } from "@openremote/db"
 import { RoamuxRestClient, TOOLS } from "@openremote/mcp/lib"
 import { NextResponse } from "next/server"
 import { mcpTokenSecret, verifyAccessToken } from "../../../lib/mcp/token"
+import { provisionedInfo } from "../../../lib/provisioned"
 
 /**
  * `roamux_list_hosts` is handled HERE in the route, not in the shared tool set,
@@ -130,6 +131,9 @@ export async function POST(req: Request) {
           status: h.status,
           lastSeenAt: h.lastSeenAt,
           platform: h.platform,
+          // #139: cloud hosts are a different trust tier; say so to the agent.
+          kind: provisionedInfo(h.capabilities) ? "cloud" : "local",
+          provider: provisionedInfo(h.capabilities)?.provider ?? null,
         }))
         return rpcResult(id, {
           content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],

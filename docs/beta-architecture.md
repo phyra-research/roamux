@@ -122,6 +122,7 @@ crosses the wire protocol.**
 | **`Transport`** | Beta (new) | Move Envelopes. Connect/publish/subscribe/disconnect. | `LocalWebSocketTransport` (V0 relay socket, extracted) · `AblyTransport` (prod) · `RoamuxTransport` (future) |
 | **`HarnessAdapter`** | V0 `AgentAdapter`, renamed | Drive one runtime; normalize its events to the protocol. | `OpenCodeAdapter` (works today) · `ClaudeCodeAdapter` (spike first) · `CodexAdapter` (later) · `MockAgentAdapter` (tests) |
 | **`HostSessionManager`** | Beta (new) | Start/track/resume/terminate daemon-owned sessions; map `projectId`→local path; idempotent command handling. | one per host daemon |
+| **`HostProvisioner`** | #139 (new) | Create/status/pause/resume/teardown the *machine* a host runs on; bootstrap it so the daemon dials out. Teardown is idempotent and retried. Separate trust tier for third-party sandboxes. See [`cloud-hosts.md`](cloud-hosts.md). | `LocalProvisioner` (tests/dev) · `PrimeIntellectProvisioner` · `SailProvisioner` (both disabled unless configured) |
 
 ```ts
 interface Transport {

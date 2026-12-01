@@ -8,10 +8,18 @@ import {
   MockAgentAdapter,
   OpenCodeAdapter,
 } from "@openremote/agent-adapters"
-import { AblyTransport, type HostInfo, controlChannel, pairingChannel } from "@openremote/protocol"
+import {
+  AblyTransport,
+  type HostInfo,
+  controlChannel,
+  hostClientId,
+  pairingChannel,
+} from "@openremote/protocol"
 import { nodeRealtimeCtor } from "@openremote/protocol/ably-node"
+import { cloudCommand } from "./cloud.js"
 import { type HostConfig, loadConfig } from "./config.js"
 import { HostSessionManager } from "./host-session-manager.js"
+import { hostTokenAuthCallback } from "./host-token.js"
 import { defaultHostName, runLogin } from "./login.js"
 import { type SpawnedOpenCode, spawnOpenCode } from "./opencode-process.js"
 import { preflightClaudeCode, preflightCodex, preflightOpenCode } from "./preflight.js"
@@ -154,7 +162,9 @@ async function main(): Promise<void> {
   }
 
   const store = new HostStore(config.dbPath)
-  const identity = store.loadOrCreateIdentity(config.hostName)
+  const stored = store.loadOrCreateIdentity(config.hostName)
+  // A provisioned host may be handed a fixed pairing token (local relay path).
+  const identity = config.pairingToken ? { ...stored, pairingToken: config.pairingToken } : stored
 
   const { adapter, opencode } = await buildAdapter(config)
   await adapter.start()
@@ -186,7 +196,15 @@ async function main(): Promise<void> {
   // account (roamux login), use the account-scoped control channel so a
   // signed-in browser reaches it by hostId — no pairing token needed (Beta §5.4).
   // Otherwise fall back to the pairing-token channel (pre-account / local dev).
-  const account = store.loadAccount()
+  // An env-provided account (provisioned cloud host, #139) wins over a stored
+  // `roamux login` one; it is never written to disk.
+  const account = config.envAccount ?? store.loadAccount()
+  if (
+    config.ablyAuth === "host-token" &&
+    !(account?.hostId && account.hostSecret && account.userId)
+  ) {
+    throw new Error("ABLY_AUTH=host-token needs a linked account (roamux login or ROAMUX_* env)")
+  }
   const ablyChannel =
     account?.userId && account.hostId
       ? controlChannel(account.hostId, account.userId)
@@ -196,9 +214,17 @@ async function main(): Promise<void> {
       ? () =>
           new AblyTransport({
             channel: ablyChannel,
-            apiKey: config.ablyApiKey,
-            clientId: `host:${identity.deviceId}`,
             RealtimeImpl: nodeRealtimeCtor(),
+            ...(config.ablyAuth === "host-token" && account?.hostId && account.hostSecret
+              ? {
+                  authCallback: hostTokenAuthCallback({
+                    apiUrl: account.apiUrl,
+                    hostId: account.hostId,
+                    hostSecret: account.hostSecret,
+                  }),
+                  clientId: hostClientId(account.hostId),
+                }
+              : { apiKey: config.ablyApiKey, clientId: `host:${identity.deviceId}` }),
           })
       : undefined // undefined → RelayConnection defaults to WebSocketTransport
 
@@ -308,6 +334,7 @@ function printHelp(): void {
     roamux login              Link this machine to your roamux account
     roamux host               Start the host daemon (run your agents)
     roamux service <cmd>      Run the host as a background service (install/uninstall/status)
+    roamux cloud <cmd>        Provision a host on a cloud sandbox (up/ls/down/cleanup)
     roamux help               Show this help
     roamux version            Show the version
 
@@ -316,6 +343,7 @@ function printHelp(): void {
     AGENT_ADAPTER=opencode|mock   Which agent runtime (default: opencode)
     HOST_NAME=<name>              Display name for this machine
     HOST_MAX_SESSIONS=<n>         Max agent sessions running at once (default: 8)
+    ABLY_AUTH=key|host-token      host-token: scoped token from the API, no Ably key
 
   Quick start:
     1) roamux login           # approve in your browser
@@ -343,6 +371,8 @@ async function dispatch(): Promise<void> {
       return main()
     case "service":
       return void serviceCommand(process.argv[3])
+    case "cloud":
+      return cloudCommand(process.argv.slice(3))
     default:
       console.error(`unknown command: ${command}\n`)
       printHelp()

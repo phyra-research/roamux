@@ -24,6 +24,7 @@
         "@opencode-ai/sdk": "1.18.25",
         "@openremote/agent-adapters": "workspace:*",
         "@openremote/protocol": "workspace:*",
+        "@openremote/provisioners": "workspace:*",
         "zod": "^3.24.1",
       },
       "devDependencies": {
@@ -98,6 +99,17 @@
       "dependencies": {
         "ably": "^2.28.0",
         "zod": "^3.24.1",
+      },
+    },
+    "packages/provisioners": {
+      "name": "@openremote/provisioners",
+      "version": "0.0.0",
+      "dependencies": {
+        "zod": "^3.24.1",
+      },
+      "devDependencies": {
+        "@openremote/protocol": "workspace:*",
+        "@openremote/relay": "workspace:*",
       },
     },
   },
@@ -227,6 +239,8 @@
     "@openremote/mcp": ["@openremote/mcp@workspace:apps/mcp"],
 
     "@openremote/protocol": ["@openremote/protocol@workspace:packages/protocol"],
+
+    "@openremote/provisioners": ["@openremote/provisioners@workspace:packages/provisioners"],
 
     "@openremote/relay": ["@openremote/relay@workspace:apps/relay"],
 
